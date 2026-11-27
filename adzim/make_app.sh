@@ -13,9 +13,13 @@ cd "$ROOT"
 VERSION=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
 SHA=$(git rev-parse HEAD)
 WORK=$ROOT/target/fotokraf-app; APP=$WORK/FotoKraf.app
-rm -rf "$WORK"; mkdir -p $APP/Contents/{MacOS,Resources}
+rm -rf "$WORK"; mkdir -p $APP/Contents/{MacOS,Resources/adzim}
 
-cp target/release/photocraft $APP/Contents/MacOS/FotoKraf
+# the launcher (opens the control channel for Adzim) is the bundle's executable; it execs the engine
+cp target/release/photocraft $APP/Contents/MacOS/fotokraf-engine
+cp adzim/app-launcher.zsh $APP/Contents/MacOS/FotoKraf
+chmod 755 $APP/Contents/MacOS/FotoKraf
+cp adzim/{kraf_otak.py,FOTOKRAF.md} $APP/Contents/Resources/adzim/
 # PhotoCraft's AI Integrations point MCP clients at the CLI beside the app (`photocraft-cli mcp`)
 cp target/release/photocraft-cli $APP/Contents/MacOS/photocraft-cli
 cp assets/app-icon/photocraft.icns $APP/Contents/Resources/FotoKraf.icns
@@ -36,7 +40,7 @@ plutil -lint $APP/Contents/Info.plist >/dev/null
 printf 'APPL????' > $APP/Contents/PkgInfo
 xattr -cr $APP
 codesign --force --sign - $APP/Contents/MacOS/photocraft-cli
-codesign --force --sign - --entitlements packaging/macos/entitlements.plist $APP/Contents/MacOS/FotoKraf
+codesign --force --sign - --entitlements packaging/macos/entitlements.plist $APP/Contents/MacOS/fotokraf-engine
 codesign --force --sign - --entitlements packaging/macos/entitlements.plist $APP
 codesign --verify --strict $APP
 

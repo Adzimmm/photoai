@@ -24,6 +24,9 @@ macro_rules! tl {
         $crate::i18n::t($s)
     };
 }
+/// Adzim, the AI panel (AdzimKraf fork-only).
+#[cfg(not(target_arch = "wasm32"))]
+pub mod adzim_panel;
 mod brush_mode_menu;
 pub mod canvas;
 mod channel_titles;
