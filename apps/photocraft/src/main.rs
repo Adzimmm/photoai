@@ -120,7 +120,7 @@ fn automation_workspace_for_profile(
 }
 
 /// The app's name in its default agent folder, `Documents/ArtCraft/Agents/PhotoCraft`.
-const AGENT_APP_NAME: &str = "PhotoCraft";
+const AGENT_APP_NAME: &str = "FotoKraf";
 
 /// [`automation_workspace`] with `default` as the default agent folder (tests use a temporary one).
 fn automation_workspace_in(

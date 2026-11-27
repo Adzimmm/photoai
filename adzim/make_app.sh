@@ -1,0 +1,46 @@
+#!/bin/zsh
+# Build FotoKraf.app (PhotoCraft, the AdzimKraf fork) and install it, so it shows in Spotlight and Launchpad.
+#   adzim/make_app.sh [--skip-build] [--dest /Applications]
+# Signed ad hoc: for this Mac only. Low parallelism, for an 8 GB Mac.
+set -e
+ROOT=${0:A:h:h}
+SKIP=0; DEST=/Applications
+while (( $# )); do
+  case $1 in --skip-build) SKIP=1;; --dest) DEST=$2; shift;; *) echo "unknown argument: $1"; exit 2;; esac; shift
+done
+cd "$ROOT"
+(( SKIP )) || CARGO_BUILD_JOBS=2 cargo build --release -p photocraft -p photocraft-cli --features heif
+VERSION=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+SHA=$(git rev-parse HEAD)
+WORK=$ROOT/target/fotokraf-app; APP=$WORK/FotoKraf.app
+rm -rf "$WORK"; mkdir -p $APP/Contents/{MacOS,Resources}
+
+cp target/release/photocraft $APP/Contents/MacOS/FotoKraf
+# PhotoCraft's AI Integrations point MCP clients at the CLI beside the app (`photocraft-cli mcp`)
+cp target/release/photocraft-cli $APP/Contents/MacOS/photocraft-cli
+cp assets/app-icon/photocraft.icns $APP/Contents/Resources/FotoKraf.icns
+cp NOTICE ATTRIBUTION.md LICENSE-MIT LICENSE-APACHE $APP/Contents/Resources/
+cat > $APP/Contents/Resources/adzim-build.json <<JSON
+{"version": "$VERSION", "commit": "$SHA", "branch": "$(git rev-parse --abbrev-ref HEAD)", "repo": "$ROOT", "built": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
+JSON
+
+# PhotoCraft's Info.plist, as FotoKraf. Its document types are imported rather than exported, so PhotoCraft.app
+# keeps owning them if it is installed too.
+sed -e "s/@VERSION@/$VERSION/g" -e "s/@SHORT_VERSION@/${VERSION%%-*}/g" -e "s/@BUILD_SHA@/$SHA/g" \
+    -e 's|<string>ai.storyteller.photocraft</string>|<string>my.adzim.fotokraf</string>|' \
+    -e 's|<string>PhotoCraft</string>|<string>FotoKraf</string>|g' \
+    -e 's|Copyright © the PhotoCraft authors.|FotoKraf (AdzimKraf), built on PhotoCraft © the PhotoCraft authors.|' \
+    -e 's|UTExportedTypeDeclarations|UTImportedTypeDeclarations|' \
+    packaging/macos/Info.plist.in > $APP/Contents/Info.plist
+plutil -lint $APP/Contents/Info.plist >/dev/null
+printf 'APPL????' > $APP/Contents/PkgInfo
+xattr -cr $APP
+codesign --force --sign - $APP/Contents/MacOS/photocraft-cli
+codesign --force --sign - --entitlements packaging/macos/entitlements.plist $APP/Contents/MacOS/FotoKraf
+codesign --force --sign - --entitlements packaging/macos/entitlements.plist $APP
+codesign --verify --strict $APP
+
+[[ -d "$DEST/FotoKraf.app" ]] && rm -rf "$DEST/FotoKraf.app"
+ditto $APP "$DEST/FotoKraf.app"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST/FotoKraf.app"
+echo "Installed $DEST/FotoKraf.app ($VERSION, ${SHA:0:7})"

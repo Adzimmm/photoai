@@ -18,8 +18,9 @@ pub(crate) struct Runtime {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn stable_updater<T>(identity: crate::os_window::LaunchIdentity, make: impl FnOnce() -> T) -> Option<T> {
-    crate::os_window::stable_services_for(identity).then(make)
+fn stable_updater<T>(_identity: crate::os_window::LaunchIdentity, _make: impl FnOnce() -> T) -> Option<T> {
+    // FotoKraf: never take PhotoCraft releases (they would replace this fork); it updates from its own repo.
+    None
 }
 
 impl Default for Runtime {
