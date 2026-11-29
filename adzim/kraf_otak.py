@@ -71,9 +71,10 @@ class Chat:
         self.lines = self.lines[-MAX_LINES:]
         write_json(DIR / "state.json", {"lines": self.lines, "busy": self.busy, "status": self.status})
 
-    def add(self, who, text, mid=None):
+    def add(self, who, text, mid=None, files=None):
         line = {"who": who, "text": text}
         if mid: line["id"] = mid
+        if files: line["files"] = files
         self.lines.append(line)
         self.save()
 
@@ -117,10 +118,10 @@ def watch_stop(p):
         time.sleep(0.3)
 
 
-def run_claude(prompt, session, images=()):
+def run_claude(prompt, session, images=(), model="", effort=""):
     mcp = {"mcpServers": {A["key"]: {"command": CLI, "args": A["args"](PORT), "env": mcp_env()}}}
     args = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
-            "--model", os.environ.get("ADZIM_CLAUDE_MODEL", "opus"),
+            "--model", model or os.environ.get("ADZIM_CLAUDE_MODEL", "opus"), *(["--effort", effort] if effort else []),
             "--strict-mcp-config", "--mcp-config", json.dumps(mcp),
             "--allowedTools", f"mcp__{A['key']},Read,Glob,Grep,WebSearch,WebFetch",
             "--add-dir", str(Path.home()),
@@ -148,7 +149,7 @@ def run_claude(prompt, session, images=()):
     return text, new_session
 
 
-def run_codex(prompt, thread, images=()):
+def run_codex(prompt, thread, images=(), model="", effort=""):
     out = tempfile.NamedTemporaryFile(prefix="adzim-", suffix=".txt", delete=False).name
     k = A["key"]
     cfg = ["-c", f'mcp_servers.{k}.command="{CLI}"',
@@ -158,7 +159,8 @@ def run_codex(prompt, thread, images=()):
            "-c", 'approval_policy="never"']
     if mcp_env():
         cfg += ["-c", f"mcp_servers.{k}.env={{ {', '.join(f'{n} = {json.dumps(v)}' for n, v in mcp_env().items())} }}"]
-    if os.environ.get("ADZIM_CODEX_MODEL"): cfg += ["-m", os.environ["ADZIM_CODEX_MODEL"]]
+    if model or os.environ.get("ADZIM_CODEX_MODEL"): cfg += ["-m", model or os.environ["ADZIM_CODEX_MODEL"]]
+    if effort: cfg += ["-c", f'model_reasoning_effort="{effort}"']
     pics = [a for i in images for a in ("-i", str(i))]
     base = ["codex", "exec", "--json", "--ignore-user-config", "--skip-git-repo-check", "-s", "read-only", "-C", str(WORK), "-o", out, *cfg, *pics]
     args = base + (["resume", thread, prompt] if thread else [prompt])
@@ -201,6 +203,25 @@ def prompt_for(msgs, brain, last_brain):
     return "\n\n".join(parts), images
 
 
+CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]                  # claude --effort
+CLAUDE_MODELS = [("fable", "Fable 5.2"), ("opus", "Opus 5.5"), ("sonnet", "Sonnet 5.5"), ("haiku", "Haiku 5.5")]
+
+
+def write_catalog():
+    """the models and effort levels each brain offers, for the panel's pickers (models.json): Claude Code's aliases,
+    and Codex's from `codex debug models` (what this login can use now)"""
+    cat = {"claude": [{"id": m, "label": l, "efforts": CLAUDE_EFFORTS} for m, l in CLAUDE_MODELS], "chatgpt": []}
+    try:
+        r = subprocess.run(["codex", "debug", "models"], capture_output=True, text=True, timeout=30)
+        for m in json.loads(r.stdout or "{}").get("models", []):
+            if m.get("visibility", "list") != "list": continue
+            eff = [x["effort"] for x in m.get("supported_reasoning_levels", []) if x.get("effort") != "ultra"]
+            cat["chatgpt"].append({"id": m["slug"], "label": m.get("display_name") or m["slug"], "efforts": eff})
+    except Exception as e:
+        log(f"codex models: {e}")
+    write_json(DIR / "models.json", cat)
+
+
 def take_inbox():
     msgs = []
     for f in sorted((DIR / "inbox").glob("*.json")):
@@ -222,6 +243,7 @@ def main():
     if guide.is_file():
         for name in ("CLAUDE.md", "AGENTS.md"): (WORK / name).write_text(guide.read_text())
     CHAT = Chat()
+    threading.Thread(target=write_catalog, daemon=True).start()
     CHAT.set(busy=False, status="")
     sessions = read_json(DIR / "sessions.json", {})
     last_brain = sessions.get("last")
@@ -236,16 +258,17 @@ def main():
         if not msgs:
             time.sleep(0.4); continue
         for m in msgs:
-            shown = m.get("text") or ""
-            if m.get("files"): shown += f"\n📎 {len(m['files'])} file(s)"
-            CHAT.add("me", shown.strip(), m.get("id"))
-        brain = read_json(DIR / "settings.json", {}).get("brain", "claude")
+            CHAT.add("me", (m.get("text") or "").strip(), m.get("id"), m.get("files") or None)
+        settings = read_json(DIR / "settings.json", {})
+        brain = settings.get("brain", "claude")
         if brain not in LABEL: brain = "claude"
-        CHAT.set(busy=True, status=f"Thinking ({LABEL[brain]})")
+        pick = lambda key: (settings.get(key) or {}).get(brain, "") if isinstance(settings.get(key), dict) else ""
+        model, effort = pick("model"), pick("effort")
+        CHAT.set(busy=True, status=f"Thinking ({LABEL[brain]}{' · ' + model if model else ''})")
         prompt, images = prompt_for(msgs, brain, last_brain)
         try:
             run = run_claude if brain == "claude" else run_codex
-            text, sid = run(prompt, sessions.get(brain), images)
+            text, sid = run(prompt, sessions.get(brain), images, model, effort)
             sessions[brain] = sid; sessions["last"] = brain; last_brain = brain
             write_json(DIR / "sessions.json", sessions)
             CHAT.add("adzim", text.strip() or "(no answer)")
