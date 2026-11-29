@@ -915,17 +915,19 @@ fn window(ctx: &egui::Context, p: &mut Panel) {
     let t = Tokens::of(&ctx.global_style().visuals);
     let frame = egui::Frame::window(&ctx.global_style()).corner_radius(14.0).inner_margin(Margin::symmetric(12, 10));
     let mut close = false;
+    // a fixed size (its contents fill whatever height they are given, so a resizable window would keep growing),
+    // above the "A" button
+    let screen = ctx.content_rect();
+    let size = vec2(380.0_f32.min(screen.width() - 32.0), 580.0_f32.min(screen.height() - 120.0).max(300.0));
     egui::Window::new("Adzim")
         .id(egui::Id::unique("adzim_panel"))
         .title_bar(false)
         .frame(frame)
-        .default_size(vec2(380.0, 560.0))
-        .min_width(300.0)
-        .min_height(340.0)
-        .resizable(true)
+        .fixed_size(size)
+        .resizable(false)
         .collapsible(false)
         .pivot(Align2::RIGHT_BOTTOM)
-        .default_pos(ctx.content_rect().right_bottom() - vec2(16.0, 64.0))
+        .default_pos(screen.right_bottom() - vec2(16.0, 80.0))
         .show(ctx, |ui| {
             close = contents(ui, p, &t);
         });
