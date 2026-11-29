@@ -50,6 +50,16 @@ struct Panel {
 
 static PANEL: Mutex<Option<Panel>> = Mutex::new(None);
 
+/// The name the editor sees: the apps were renamed, and the internal name (`app`) keeps their data folder.
+fn display(app: &str) -> &str {
+    match app {
+        "FotoKraf" => "PhotoAI",
+        "VektorKraf" => "VectorAI",
+        "SuaraKraf" => "AudioAI",
+        other => other,
+    }
+}
+
 fn data_dir(app: &str) -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     if cfg!(target_os = "macos") {
@@ -124,7 +134,7 @@ impl Panel {
         }
         self.started = Some(Instant::now());
         let Some(script) = brain_script() else {
-            self.note = format!("{}'s Adzim brain is missing (Resources/adzim/kraf_otak.py)", self.app);
+            self.note = format!("{}'s Adzim brain is missing (Resources/adzim/kraf_otak.py)", display(self.app));
             return;
         };
         let log = std::fs::File::create(self.dir.join("otak.log")).ok();
@@ -265,7 +275,7 @@ fn bubble(ui: &mut egui::Ui, who: &str, text: &str, accent: Color32) {
 fn window(ctx: &egui::Context, p: &mut Panel) {
     let accent = Color32::from_rgb(0x2f, 0x7b, 0xf5);
     let mut open = p.open;
-    egui::Window::new(RichText::new(format!("Adzim · {}", p.app)).strong())
+    egui::Window::new(RichText::new(format!("Adzim · {}", display(p.app))).strong())
         .id(egui::Id::new("adzim_panel"))
         .open(&mut open)
         .default_size(vec2(360.0, 520.0))
@@ -305,7 +315,7 @@ fn window(ctx: &egui::Context, p: &mut Panel) {
                 .show(ui, |ui| {
                     if p.lines.is_empty() && p.pending.is_empty() {
                         ui.add_space(8.0);
-                        ui.label(RichText::new(format!("Ask Adzim to edit what {} has open. Bahasa Melayu or English.", p.app)).weak());
+                        ui.label(RichText::new(format!("Ask Adzim to edit what {} has open. Bahasa Melayu or English.", display(p.app))).weak());
                     }
                     for l in &p.lines {
                         bubble(ui, &l.who, &l.text, accent);

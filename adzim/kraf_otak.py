@@ -17,12 +17,24 @@ token in the app's environment, which this program inherits)."""
 import json, os, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
-APP = os.environ.get("ADZIM_APP", "FotoKraf")
+# key = the MCP server's name (tools are mcp__<key>__*), cli = beside the app in Contents/MacOS, name = what the editor
+# sees (the app was renamed; the internal name keeps its data folder, guide file and bundle id)
+APPS = {
+    "FotoKraf": {"name": "PhotoAI", "key": "photocraft", "cli": "photocraft-cli", "what": "image",
+                 "token": "PHOTOCRAFT_CONTROL_TOKEN", "args": lambda p: ["mcp", "--bridge", f"127.0.0.1:{p}"]},
+    "VektorKraf": {"name": "VectorAI", "key": "vectorcraft", "cli": "vectorcraft-cli", "what": "document",
+                   "token": "VECTORCRAFT_CONTROL_TOKEN", "args": lambda p: ["mcp", "--connect", f"127.0.0.1:{p}"]},
+    "SuaraKraf": {"name": "AudioAI", "key": "soundcraft", "cli": "soundcraft-cli", "what": "session", "token": "",
+                  "args": lambda p: ["mcp", "--connect", str(p)]},
+}
+_raw = os.environ.get("ADZIM_APP", "FotoKraf")
+APP = next((k for k, v in APPS.items() if _raw in (k, v["name"])), _raw)   # the internal name
+NAME = APPS[APP]["name"]                                                  # the name the editor sees
 DIR = Path(os.environ.get("ADZIM_DIR") or Path.home() / "Library/Application Support" / APP / "adzim")
 HERE = Path(__file__).resolve().parent
 MACOS = HERE.parent.parent / "MacOS"
 WORK = DIR / "work"
-OUT = Path.home() / "Adzim" / APP            # where finished files go
+OUT = Path.home() / "Adzim" / NAME           # where finished files go
 PORT = os.environ.get("ADZIM_CTL_PORT", "")
 PPID = int(os.environ.get("ADZIM_PPID") or os.getppid())
 TIMEOUT = 15 * 60
@@ -30,15 +42,6 @@ MAX_LINES = 200
 CONTEXT_LINES = 10                           # chat lines handed to a brain the editor just switched to
 LABEL = {"claude": "Claude", "chatgpt": "ChatGPT"}
 
-# key = the MCP server's name (tools are mcp__<key>__*), cli = beside the app in Contents/MacOS
-APPS = {
-    "FotoKraf": {"key": "photocraft", "cli": "photocraft-cli", "what": "image", "token": "PHOTOCRAFT_CONTROL_TOKEN",
-                 "args": lambda p: ["mcp", "--bridge", f"127.0.0.1:{p}"]},
-    "VektorKraf": {"key": "vectorcraft", "cli": "vectorcraft-cli", "what": "document", "token": "VECTORCRAFT_CONTROL_TOKEN",
-                   "args": lambda p: ["mcp", "--connect", f"127.0.0.1:{p}"]},
-    "SuaraKraf": {"key": "soundcraft", "cli": "soundcraft-cli", "what": "session", "token": "",
-                  "args": lambda p: ["mcp", "--connect", str(p)]},
-}
 A = APPS[APP]
 CLI = os.environ.get("ADZIM_CLI") or str(MACOS / A["cli"])
 
@@ -185,7 +188,7 @@ IMAGES = {"jpg", "jpeg", "png", "gif", "webp", "tif", "tiff", "bmp"}
 
 
 def prompt_for(msgs, brain, last_brain):
-    parts = [f"{APP} (the editor's app). Editor's home: {Path.home()}. Finished files go in {OUT}."]
+    parts = [f"{NAME} (the editor's app). Editor's home: {Path.home()}. Finished files go in {OUT}."]
     if last_brain and last_brain != brain:
         earlier = [l for l in CHAT.lines if l.get("who") in ("me", "adzim")][-CONTEXT_LINES - len(msgs):-len(msgs) or None]
         if earlier:
@@ -222,7 +225,7 @@ def main():
     CHAT.set(busy=False, status="")
     sessions = read_json(DIR / "sessions.json", {})
     last_brain = sessions.get("last")
-    log(f"{APP} brain up: control port {PORT or '?'}, MCP {CLI}")
+    log(f"{NAME} brain up: control port {PORT or '?'}, MCP {CLI}")
     while parent_alive():
         if (DIR / "clear").exists():
             (DIR / "clear").unlink(missing_ok=True)

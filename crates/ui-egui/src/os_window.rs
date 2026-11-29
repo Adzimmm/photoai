@@ -43,7 +43,7 @@ pub fn app_id() -> &'static str {
 
 pub const fn name_for(identity: LaunchIdentity) -> &'static str {
     match identity {
-        LaunchIdentity::Stable => "FotoKraf",
+        LaunchIdentity::Stable => "PhotoAI", // renamed from FotoKraf (its data folder keeps that name)
         LaunchIdentity::NightlyV1 => "PhotoCraft Nightly",
     }
 }

@@ -328,7 +328,7 @@ impl eframe::App for PhotocraftApp {
         self.ui_frame(ui, frame);
         // FotoKraf (AdzimKraf fork): the Adzim panel, over the interface
         #[cfg(not(target_arch = "wasm32"))]
-        crate::adzim_panel::show(ui.ctx(), crate::os_window::name_for(crate::os_window::identity()));
+        crate::adzim_panel::show(ui.ctx(), "FotoKraf"); // the internal name (data folder); the panel shows "PhotoAI"
     }
 }
 
