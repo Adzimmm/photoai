@@ -928,6 +928,8 @@ fn window(ctx: &egui::Context, p: &mut Panel) {
         .collapsible(false)
         .pivot(Align2::RIGHT_BOTTOM)
         .default_pos(screen.right_bottom() - vec2(16.0, 80.0))
+        // never over the round A button, even at a position remembered from an older panel
+        .constrain_to(egui::Rect::from_min_max(screen.min, screen.max - vec2(0.0, 64.0)))
         .show(ctx, |ui| {
             close = contents(ui, p, &t);
         });
