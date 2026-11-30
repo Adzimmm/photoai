@@ -15,6 +15,9 @@ mkdir -p "$DIR" "$HOME/Adzim/PhotoAI"; chmod 700 "$DIR"
 if nc -z 127.0.0.1 $PORT 2>/dev/null; then
   exec "$CONTENTS/MacOS/fotokraf-engine" "$@"
 fi
+# A fresh start begins with an empty chat (the brain clears it when the app quits, too)
+print -r -- '{"lines": [], "busy": false, "status": ""}' > "$DIR/state.json"; print -r -- '{}' > "$DIR/sessions.json"
+rm -f "$DIR"/inbox/*.json(N) "$DIR/clear" "$DIR/stop"
 export ADZIM_CTL_PORT=$PORT
 export PHOTOCRAFT_CONTROL_TOKEN=$(openssl rand -hex 32)
 exec "$CONTENTS/MacOS/fotokraf-engine" --control $PORT --automation-read-root "$HOME" --automation-write-root "$HOME" "$@" 2>> "$DIR/app.log"

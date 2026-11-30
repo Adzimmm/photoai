@@ -278,7 +278,9 @@ def main():
             log(f"error: {e}")
             CHAT.add("note", f"{LABEL[brain]} stopped: {e}")
         CHAT.set(busy=False, status="")
-    log("the app closed; the brain ends")
+    # the app quit: its chat goes with it (the launcher clears it again on the next start, after a crash)
+    write_json(DIR / "sessions.json", {}); CHAT.lines = []; CHAT.set(busy=False, status="")
+    log("the app closed; the chat is cleared and the brain ends")
 
 
 if __name__ == "__main__":
