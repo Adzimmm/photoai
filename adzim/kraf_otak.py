@@ -14,7 +14,7 @@ Codex CLI, both with the editor's own logins, no API keys) and writes the chat b
 Both brains get the app's guide (<APP>.md beside this file, as CLAUDE.md / AGENTS.md in their work folder) and one
 tool: the app's own MCP server (its CLI bridged to the control channel the launcher opened: ADZIM_CTL_PORT, and the
 token in the app's environment, which this program inherits)."""
-import json, os, subprocess, sys, tempfile, threading, time
+import json, os, signal, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 # key = the MCP server's name (tools are mcp__<key>__*), cli = beside the app in Contents/MacOS, name = what the editor
@@ -243,6 +243,10 @@ def main():
     if guide.is_file():
         for name in ("CLAUDE.md", "AGENTS.md"): (WORK / name).write_text(guide.read_text())
     CHAT = Chat()
+    def quit_now(*_):   # launchd ends the brain together with the app: the chat goes with them
+        write_json(DIR / "sessions.json", {}); CHAT.lines = []; CHAT.set(busy=False, status="")
+        log("the app quit: the chat is cleared"); os._exit(0)
+    signal.signal(signal.SIGTERM, quit_now)
     threading.Thread(target=write_catalog, daemon=True).start()
     CHAT.set(busy=False, status="")
     sessions = read_json(DIR / "sessions.json", {})
