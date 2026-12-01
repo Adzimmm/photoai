@@ -131,6 +131,7 @@ def run_claude(prompt, session, images=(), model="", effort=""):
     p = subprocess.Popen(args, cwd=WORK, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     CURRENT["proc"] = p
     threading.Thread(target=watch_stop, args=(p,), daemon=True).start()
+    err = ""
     text, new_session, t0 = None, session, time.time()
     for line in p.stdout:
         try: m = json.loads(line)
@@ -140,12 +141,14 @@ def run_claude(prompt, session, images=(), model="", effort=""):
             for c in (m.get("message") or {}).get("content") or []:
                 if c.get("type") == "tool_use": status(f"{tool_label(c.get('name'))} (Claude)")
         if m.get("type") == "result":
-            text = None if m.get("is_error") else str(m.get("result") or "")
+            # an error (an expired login, a bad model) comes as the result text, not on stderr
+            if m.get("is_error"): text, err = None, str(m.get("result") or "")
+            else: text = str(m.get("result") or "")
         if time.time() - t0 > TIMEOUT: p.kill(); break
     p.wait()
     if text is None:
         if p.returncode in (-9, 137): return "(stopped)", new_session
-        raise RuntimeError((p.stderr.read() or "Claude Code stopped").strip()[-300:])
+        raise RuntimeError((err or p.stderr.read() or "Claude Code stopped").strip()[-300:])
     return text, new_session
 
 
