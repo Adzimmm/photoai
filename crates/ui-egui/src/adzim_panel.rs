@@ -15,6 +15,10 @@
 //! - `stop`, `clear`    present once: stop the answer being made / start a new conversation
 //!
 //! The "A" button at the bottom right, or ⌘⇧A, opens and closes it.
+//!
+//! AiClient (`"client": true` in the build's `adzim/build.json`, the build given to clients, mostly on Windows): Claude
+//! only (each client signs in to their own Claude account from the panel), its own data folder (`ADZIM_DIR` from its launcher), and new versions announced from the public release
+//! repo's `latest.json` with a Download button.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -110,7 +114,172 @@ struct Panel {
     menu_open: bool,
     composer_h: f32,
     input_focused: bool,
+    /// A client build's update check: the answer on its way, the newer release found, and when it was asked.
+    release_rx: Option<std::sync::mpsc::Receiver<Option<Release>>>,
+    release: Option<Release>,
+    release_checked: Option<Instant>,
+    release_dismissed: bool,
+    /// Update now: the installer being downloaded, then run once the app has closed.
+    install: Option<InstallState>,
+    /// The app was asked to close for the update (once).
+    closing: bool,
+    /// Each brain's login on this computer, from the brain's `login.json` {brain: {"state", "detail", "url"}}: "in",
+    /// "out", "waiting", "error" ("" = not known yet), what it says, and the sign-in page while waiting.
+    logins: BTreeMap<String, (String, String, String)>,
+    /// The brain the login screen is for now (one not signed in, the one signing in first), and its state.
+    login_for: String,
+    login_state: String,
+    login_detail: String,
+    login_url: String,
+    login_mtime: Option<SystemTime>,
 }
+
+/// A newer client release from `latest.json`: {"version", "url", "notes", "installer", "sha256", "size"}.
+#[derive(Clone)]
+struct Release {
+    version: String,
+    url: String,
+    notes: String,
+    /// The installer itself (Update now), its SHA-256 and size in bytes.
+    installer: String,
+    sha256: String,
+    size: u64,
+}
+
+/// This build's `adzim/build.json` (make_app.sh, or build-client-part.ps1 on Windows).
+#[derive(Clone, Default)]
+struct Build {
+    version: String,
+    pai_version: String,
+    client: bool,
+    app_name: String,
+    update_url: String,
+}
+
+/// A file of this build's Adzim folder: `<app>\adzim\<name>` beside the exe (Windows), or the Mac bundle's
+/// `Contents/Resources/adzim/<name>`.
+fn resource(name: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let mac = dir.parent().map(|c| c.join("Resources/adzim").join(name));
+    std::iter::once(dir.join("adzim").join(name)).chain(mac).find(|f| f.is_file())
+}
+
+/// This build's build.json, read once (none in a build run from the repo).
+fn read_build() -> Option<Build> {
+    static B: std::sync::OnceLock<Option<Build>> = std::sync::OnceLock::new();
+    B.get_or_init(|| {
+        let v = read_json(&resource("build.json")?)?;
+        let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+        Some(Build { version: s("version"), pai_version: s("pai_version"), client: v["client"].as_bool().unwrap_or(false), app_name: s("app_name"), update_url: s("update_url") })
+    })
+    .clone()
+}
+
+/// An AiClient build (for clients: both brains, picked for each message; updates are downloads).
+fn is_client() -> bool {
+    read_build().is_some_and(|b| b.client)
+}
+
+/// The brains this build offers (a client build picks one for each message: no switch).
+fn brains() -> &'static [(&'static str, &'static str)] {
+    &BRAINS
+}
+
+/// The brains the panel signs in to itself (no terminal, through `login.json`): both in a client build, ChatGPT in the
+/// owner's own app (where Claude Code is signed in to in Terminal).
+fn login_brains() -> &'static [&'static str] {
+    if is_client() { &["claude", "chatgpt"] } else { &["chatgpt"] }
+}
+
+/// A brain's name, and the company whose page its sign-in opens.
+fn login_names(brain: &str) -> (&'static str, &'static str) {
+    if brain == "claude" { ("Claude", "Anthropic") } else { ("ChatGPT", "OpenAI") }
+}
+
+/// The assistant's name on screen: "Bots" in a client build, "Adzim" in the owner's own app.
+fn bot_name() -> &'static str {
+    if is_client() { "Bots" } else { "Adzim" }
+}
+
+/// "1.10" > "1.9": dotted numbers compared part by part.
+fn newer_version(a: &str, b: &str) -> bool {
+    let parts = |v: &str| v.split('.').map(|p| p.trim().parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    parts(a) > parts(b)
+}
+
+/// Hides the console window of a program started from the app (Windows).
+fn no_window(c: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    c
+}
+
+/// A client build: the release repo's latest.json (through curl, which Windows 10+ and macOS both have), newer than
+/// this build?
+fn check_release(b: &Build) -> Option<Release> {
+    if b.update_url.is_empty() {
+        return None;
+    }
+    let mut c = std::process::Command::new("curl");
+    c.args(["-fsSL", "--max-time", "15", &b.update_url]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    let out = no_window(&mut c).output().ok().filter(|o| o.status.success())?;
+    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let version = v["version"].as_str()?.to_string();
+    let mine = if b.pai_version.is_empty() { &b.version } else { &b.pai_version };
+    let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+    newer_version(&version, mine).then(|| Release {
+        version,
+        url: s("url"),
+        notes: s("notes"),
+        installer: s("installer"),
+        sha256: s("sha256"),
+        size: v["size"].as_u64().unwrap_or(0),
+    })
+}
+
+/// Opens a web page in the default browser.
+fn open_url(url: &str) {
+    #[cfg(windows)]
+    let mut c = std::process::Command::new("explorer.exe");
+    #[cfg(not(windows))]
+    let mut c = std::process::Command::new("/usr/bin/open");
+    let _ = c.arg(url).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+}
+
+/// Opens a command window with the brain's login (Windows: the app's own tools come first on the PATH it inherits).
+#[cfg(windows)]
+fn open_login(brain: &str, app: &str) {
+    use std::os::windows::process::CommandExt;
+    let cmd = if brain == "chatgpt" { "codex login" } else { "claude auth login" };
+    // `start` gives the login a console window of its own; the line goes to cmd as it is (raw)
+    let line = format!("/c start \"\" cmd /k \"echo {app}: log in, then go back and send your message again. & {cmd}\"");
+    let _ = no_window(&mut std::process::Command::new("cmd.exe")).raw_arg(line).spawn();
+}
+
+/// Opens Terminal with the brain's login (`claude auth login` or `codex login`).
+#[cfg(not(windows))]
+fn open_login(brain: &str, app: &str) {
+    let cmd = if brain == "chatgpt" { "codex login" } else { "claude auth login" };
+    let script = format!(
+        "tell application \"Terminal\"\nactivate\ndo script \"export PATH=$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH; echo '{app}: log in, then go back and send your message again.'; {cmd}\"\nend tell"
+    );
+    let _ = std::process::Command::new("/usr/bin/osascript").arg("-e").arg(script).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+}
+
+/// The app's name as the editor sees it: the client build's own ("VectorAI (Client)"), or the display name.
+fn app_title(app: &str) -> String {
+    read_build().map(|b| b.app_name).filter(|n| !n.is_empty()).unwrap_or_else(|| display(app).to_string())
+}
+
+/// The panel's shortcut as this platform writes it.
+const SHORTCUT: &str = if cfg!(target_os = "macos") { "⌘⇧A" } else { "Ctrl+Shift+A" };
+
+/// How often a client build asks for a newer release.
+const RELEASE_EVERY_SECS: u64 = 6 * 3600;
 
 static PANEL: Mutex<Option<Panel>> = Mutex::new(None);
 
@@ -145,6 +314,14 @@ fn suggestions(app: &str) -> &'static [&'static str] {
 }
 
 fn data_dir(app: &str) -> PathBuf {
+    // the launcher's choice wins (a client build keeps its data in a folder of its own)
+    if let Some(d) = std::env::var_os("ADZIM_DIR").map(PathBuf::from).filter(|d| d.is_absolute()) {
+        return d;
+    }
+    if cfg!(windows) {
+        let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default();
+        return base.join(app_title(app)).join("adzim");
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     if cfg!(target_os = "macos") {
         home.join("Library/Application Support").join(app).join("adzim")
@@ -187,14 +364,32 @@ fn effort_label(e: &str) -> &str {
     }
 }
 
-/// `Contents/Resources/adzim/kraf_otak.py` beside the running app, or `ADZIM_OTAK` (a build run from the repo).
+/// `Contents/Resources/adzim/kraf_otak.py` beside the running app (Windows: `<app>\adzim\kraf_otak.py`), or
+/// `ADZIM_OTAK` (a build run from the repo).
 fn brain_script() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("ADZIM_OTAK").map(PathBuf::from).filter(|p| p.is_file()) {
         return Some(p);
     }
-    let exe = std::env::current_exe().ok()?;
-    let p = exe.parent()?.parent()?.join("Resources/adzim/kraf_otak.py");
-    p.is_file().then_some(p)
+    resource("kraf_otak.py")
+}
+
+/// The brain's command: python3 from the PATH the launcher set (Homebrew's first) on the Mac; on Windows the app's
+/// own `tools\uv.exe` (Python 3.12, downloaded by uv the first time), or python from the PATH in a dev build.
+fn brain_command(script: &std::path::Path) -> std::process::Command {
+    if cfg!(windows) {
+        let uv = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("tools").join("uv.exe"))).filter(|u| u.is_file());
+        if let Some(uv) = uv {
+            let mut c = std::process::Command::new(uv);
+            c.args(["run", "--quiet", "--no-project", "--python", "3.12", "--script"]).arg(script);
+            return c;
+        }
+        let mut c = std::process::Command::new("python");
+        c.arg("-I").arg(script);
+        return c;
+    }
+    let mut c = std::process::Command::new("python3");
+    c.arg("-I").arg(script);
+    c
 }
 
 impl Panel {
@@ -202,7 +397,7 @@ impl Panel {
         let dir = data_dir(app);
         let _ = std::fs::create_dir_all(dir.join("inbox"));
         let s = read_json(&dir.join("settings.json")).unwrap_or(Value::Null);
-        let brain = s["brain"].as_str().filter(|b| BRAINS.iter().any(|(id, _)| id == b)).unwrap_or("claude").to_string();
+        let brain = s["brain"].as_str().filter(|b| brains().iter().any(|(id, _)| id == b)).unwrap_or(brains()[0].0).to_string();
         let map = |v: &Value| -> BTreeMap<String, String> {
             v.as_object().map(|o| o.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default()
         };
@@ -237,6 +432,18 @@ impl Panel {
             menu_open: false,
             composer_h: 0.0,
             input_focused: false,
+            release_rx: None,
+            release: None,
+            release_checked: None,
+            release_dismissed: false,
+            install: None,
+            closing: false,
+            logins: BTreeMap::new(),
+            login_for: String::new(),
+            login_state: String::new(),
+            login_detail: String::new(),
+            login_url: String::new(),
+            login_mtime: None,
             dir,
         };
         p.poll(true);
@@ -244,7 +451,7 @@ impl Panel {
     }
 
     fn brain_label(&self) -> &'static str {
-        BRAINS.iter().find(|(id, _)| *id == self.brain).map_or("Claude", |(_, l)| *l)
+        BRAINS.iter().find(|(id, _)| *id == self.brain).map_or(brains()[0].1, |(_, l)| *l)
     }
 
     fn brain_running(&mut self) -> bool {
@@ -290,10 +497,13 @@ impl Panel {
             return;
         };
         let log = std::fs::File::create(self.dir.join("otak.log")).ok();
-        // python3 from the PATH the launcher set (Homebrew's first)
-        let mut cmd = std::process::Command::new("python3");
-        cmd.arg("-I").arg(script).env("ADZIM_DIR", &self.dir).env("ADZIM_APP", self.app).env("ADZIM_PPID", std::process::id().to_string());
+        let mut cmd = brain_command(&script);
+        cmd.env("ADZIM_DIR", &self.dir).env("ADZIM_APP", self.app).env("ADZIM_PPID", std::process::id().to_string());
+        if is_client() {
+            cmd.env("ADZIM_CLIENT", "1");
+        }
         cmd.stdin(std::process::Stdio::null());
+        no_window(&mut cmd);
         if let Some(log) = log {
             if let Ok(err) = log.try_clone() {
                 cmd.stderr(err);
@@ -302,6 +512,8 @@ impl Panel {
         }
         match cmd.spawn() {
             Ok(c) => {
+                // its pid, so the launcher ends only this app's brain (one left from a crash, or at quit)
+                let _ = std::fs::write(self.dir.join("brain.pid"), c.id().to_string());
                 self.child = Some(c);
                 self.note.clear();
             }
@@ -346,6 +558,21 @@ impl Panel {
                     }
                 }
             }
+        }
+        // each brain's login, as the brain last found it
+        let lf = self.dir.join("login.json");
+        let lm = std::fs::metadata(&lf).and_then(|m| m.modified()).ok();
+        if lm != self.login_mtime {
+            self.login_mtime = lm;
+            let v = read_json(&lf).unwrap_or(Value::Null);
+            for b in login_brains() {
+                let e = &v[*b];
+                if e.is_object() {
+                    let s = |k: &str| e[k].as_str().unwrap_or_default().to_string();
+                    self.logins.insert((*b).to_string(), (s("state"), s("detail"), s("url")));
+                }
+            }
+            self.pick_login();
         }
         let path = self.dir.join("state.json");
         let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
@@ -398,18 +625,87 @@ impl Panel {
         let _ = std::fs::write(self.dir.join(name), b"1");
     }
 
+    /// A flag file that names a brain (login, logout).
+    fn flag_for(&self, name: &str, brain: &str) {
+        let _ = std::fs::write(self.dir.join(name), brain.as_bytes());
+    }
+
+    /// The brain the login screen is for: the one signing in, else the first not signed in ("" = none).
+    fn pick_login(&mut self) {
+        let st = |b: &str| self.logins.get(b).map_or("", |l| l.0.as_str()).to_string();
+        let waiting = login_brains().iter().find(|b| st(b) == "waiting");
+        let out = login_brains().iter().find(|b| matches!(st(b).as_str(), "out" | "error"));
+        self.login_for = waiting.or(out).map_or(String::new(), |b| (*b).to_string());
+        let (state, detail, url) = self.logins.get(&self.login_for).cloned().unwrap_or_default();
+        (self.login_state, self.login_detail, self.login_url) = (state, detail, url);
+    }
+
+    /// A brain the panel signs in to is not signed in on this computer: the panel shows its login screen (the owner's
+    /// app: only while ChatGPT is the brain picked; a client build needs both).
+    fn needs_login(&self) -> bool {
+        !self.login_for.is_empty() && (is_client() || self.brain == self.login_for)
+    }
+
+    /// A brain's sign-in state ("in", "out", "waiting", "error", "" = not known yet).
+    fn login_of(&self, brain: &str) -> &str {
+        self.logins.get(brain).map_or("", |l| l.0.as_str())
+    }
+
+    /// Starts a brain's sign-in: the brain runs `claude auth login` (installing Claude Code first if this computer has
+    /// none) or `codex login` with no window, which opens the sign-in page in the browser.
+    fn start_login(&mut self, brain: &str) {
+        self.ensure_brain();
+        self.flag_for("login", brain);
+        self.logins.insert(brain.to_string(), ("waiting".into(), "Opening the sign-in page in your browser…".into(), String::new()));
+        self.pick_login();
+    }
+
+    /// A client build: asks the release repo for a newer version (at start, then every few hours), in the background.
+    fn release_tick(&mut self) {
+        if let Some(rx) = &self.release_rx {
+            if let Ok(r) = rx.try_recv() {
+                self.release_rx = None;
+                if r.is_some() {
+                    self.release = r;
+                }
+            }
+            return;
+        }
+        let Some(b) = read_build().filter(|b| b.client && !b.update_url.is_empty()) else { return };
+        if self.release_checked.is_some_and(|t| t.elapsed().as_secs() < RELEASE_EVERY_SECS) {
+            return;
+        }
+        self.release_checked = Some(Instant::now());
+        let (tx, rx) = std::sync::mpsc::channel();
+        if std::thread::Builder::new().name("adzim-release-check".into()).spawn(move || drop(tx.send(check_release(&b)))).is_ok() {
+            self.release_rx = Some(rx);
+        }
+    }
+
     fn pick_files(&mut self) {
         if self.picked.is_some() {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
         self.picked = Some(rx);
-        let app = display(self.app).to_string();
+        let app = app_title(self.app);
         std::thread::spawn(move || {
-            let script = format!(
-                "set fs to choose file with prompt \"References for Adzim ({app})\" with multiple selections allowed\nset out to \"\"\nrepeat with f in fs\nset out to out & POSIX path of f & linefeed\nend repeat\nreturn out"
-            );
-            let out = std::process::Command::new("/usr/bin/osascript").arg("-e").arg(script).output();
+            #[cfg(windows)]
+            let out = {
+                // Windows' own Open dialog, through PowerShell (no extra crate)
+                let ps = format!(
+                    "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect = $true; $d.Title = 'References for Adzim ({})'; if ($d.ShowDialog() -eq 'OK') {{ [Console]::OutputEncoding = [Text.Encoding]::UTF8; $d.FileNames }}",
+                    app.replace('\'', "''")
+                );
+                no_window(std::process::Command::new("powershell.exe").args(["-NoProfile", "-STA", "-Command", &ps])).output()
+            };
+            #[cfg(not(windows))]
+            let out = {
+                let script = format!(
+                    "set fs to choose file with prompt \"References for Adzim ({app})\" with multiple selections allowed\nset out to \"\"\nrepeat with f in fs\nset out to out & POSIX path of f & linefeed\nend repeat\nreturn out"
+                );
+                std::process::Command::new("/usr/bin/osascript").arg("-e").arg(script).output()
+            };
             let paths = out
                 .ok()
                 .filter(|o| o.status.success())
@@ -544,15 +840,15 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
 
     // ---- header: the mark (its menu), the name and the status, the brain switch, close
     let seg: Vec<(&str, &str, std::sync::Arc<egui::Galley>)> =
-        BRAINS.iter().map(|(id, l)| (*id, *l, ui.painter().layout_no_wrap((*l).to_string(), font(11.5), Color32::WHITE))).collect();
+        brains().iter().filter(|_| !is_client()).map(|(id, l)| (*id, *l, ui.painter().layout_no_wrap((*l).to_string(), font(11.5), Color32::WHITE))).collect();
     let seg_w: f32 = seg.iter().map(|(_, _, g)| g.size().x + 20.0).sum();
     let close_w = 26.0;
-    let stacked = width < seg_w + close_w + 170.0;
+    let stacked = !is_client() && width < seg_w + close_w + 170.0;
     let (block, _) = ui.allocate_exact_size(vec2(width, if stacked { 76.0 } else { 44.0 }), Sense::hover());
     let head = Rect::from_min_size(block.min, vec2(width, 44.0));
     let mark_c = pos2(head.min.x + 17.0, head.center().y);
     avatar(ui.painter(), mark_c, 17.0, t);
-    let mark_resp = ui.interact(Rect::from_center_size(mark_c, vec2(40.0, 40.0)), ui.id().with("adzim-menu"), Sense::click()).on_hover_text("Adzim menu");
+    let mark_resp = ui.interact(Rect::from_center_size(mark_c, vec2(40.0, 40.0)), ui.id().with("adzim-menu"), Sense::click()).on_hover_text(format!("{} menu", bot_name()));
     if mark_resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -562,7 +858,7 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
     }
     // close, at the far right
     let close_r = Rect::from_center_size(pos2(head.max.x - close_w / 2.0, head.center().y), vec2(22.0, 22.0));
-    let close_resp = ui.interact(close_r, ui.id().with("adzim-close"), Sense::click()).on_hover_text("Close (⌘⇧A)");
+    let close_resp = ui.interact(close_r, ui.id().with("adzim-close"), Sense::click()).on_hover_text(format!("Close ({SHORTCUT})"));
     {
         let c = if close_resp.hovered() { t.text } else { t.text_dim };
         if close_resp.hovered() {
@@ -577,14 +873,17 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
     }
     let working = p.busy || !p.pending.is_empty();
     let running = p.brain_running();
-    let (dot, words) = if !p.note.is_empty() {
+    let (dot, words) = if p.needs_login() {
+        let n = login_names(&p.login_for).0;
+        (Color32::from_rgb(0xff, 0xb0, 0x20), if p.login_state == "waiting" { format!("{n} · signing in…") } else { format!("{n} · not signed in") })
+    } else if !p.note.is_empty() {
         (Color32::from_rgb(0xff, 0x4d, 0x5e), short(&p.note, 60))
     } else if working {
         (t.accent_hover, if p.status.is_empty() { "Working…".to_string() } else { p.status.clone() })
     } else if running {
-        (Color32::from_rgb(0x3f, 0xd0, 0x8a), format!("{} · Ready", p.brain_label()))
+        (Color32::from_rgb(0x3f, 0xd0, 0x8a), format!("{} · Ready", if is_client() { "Auto" } else { p.brain_label() }))
     } else {
-        (t.text_faint, format!("{} · starts with your first message", p.brain_label()))
+        (t.text_faint, format!("{} · starts with your first message", if is_client() { "Auto" } else { p.brain_label() }))
     };
     // the brain switch: one pill, the picked half filled; left of close, or under the name when stacked
     let pill = if stacked {
@@ -592,8 +891,10 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
     } else {
         Rect::from_min_size(pos2(close_r.min.x - 8.0 - seg_w - 4.0, head.center().y - 13.0), vec2(seg_w + 4.0, 26.0))
     };
-    ui.painter().rect_filled(pill, 13.0, t.well);
-    ui.painter().rect_stroke(pill, 13.0, Stroke::new(1.0, t.border), StrokeKind::Inside);
+    if !is_client() {
+        ui.painter().rect_filled(pill, 13.0, t.well);
+        ui.painter().rect_stroke(pill, 13.0, Stroke::new(1.0, t.border), StrokeKind::Inside);
+    }
     let mut x = pill.min.x + 2.0;
     let mut pick_brain = None;
     for (id, label, g) in seg {
@@ -616,9 +917,9 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
         p.save_settings();
     }
     let text_x = head.min.x + 42.0;
-    let right = if stacked { close_r.min.x - 6.0 } else { pill.min.x - 8.0 };
+    let right = if stacked || is_client() { close_r.min.x - 6.0 } else { pill.min.x - 8.0 };
     let pc = ui.painter().with_clip_rect(Rect::from_min_max(pos2(text_x, head.min.y), pos2(right, head.max.y)));
-    pc.text(pos2(text_x, head.center().y - 8.0), Align2::LEFT_CENTER, "Adzim", font(14.5), t.text);
+    pc.text(pos2(text_x, head.center().y - 8.0), Align2::LEFT_CENTER, bot_name(), font(14.5), t.text);
     pc.circle_filled(pos2(text_x + 4.0, head.center().y + 9.0), 3.5, dot);
     pc.text(pos2(text_x + 13.0, head.center().y + 9.0), Align2::LEFT_CENTER, words, font(11.5), t.text_dim);
 
@@ -631,7 +932,7 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).corner_radius(12.0).inner_margin(Margin::same(12)).show(ui, |ui| {
                     ui.set_width(230.0);
-                    ui.label(RichText::new("Adzim").font(font(13.0)).strong().color(t.text));
+                    ui.label(RichText::new(bot_name()).font(font(13.0)).strong().color(t.text));
                     ui.add_space(6.0);
                     let b = egui::Button::new(RichText::new("New conversation").font(font(12.0))).corner_radius(8.0).min_size(vec2(ui.available_width(), 26.0));
                     if ui.add_enabled(!p.busy, b).on_hover_text("Clear this chat and start fresh").clicked() {
@@ -640,11 +941,97 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
                     ui.add_space(8.0);
                     ui.separator();
                     ui.add_space(4.0);
+                    let wide = |text: String| egui::Button::new(RichText::new(text).font(font(12.0))).corner_radius(8.0).min_size(vec2(230.0, 26.0));
+                    if is_client() {
+                        // both brains, picked for each message: one row each, with its own sign-in
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("AI brains").font(font(12.5)).color(t.text));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(RichText::new("Automatic").font(font(11.0)).color(t.text_dim))
+                                    .on_hover_text(format!("{} picks the brain for each message", bot_name()));
+                            });
+                        });
+                        ui.add_space(4.0);
+                        for (brain, what, how) in [("claude", "Design work", "Opus 5.5 · medium effort"), ("chatgpt", "Everything else", "newest Sol model · default effort")] {
+                            let st = p.login_of(brain).to_string();
+                            let name = login_names(brain).0;
+                            egui::Frame::new().fill(t.well).corner_radius(9.0).inner_margin(Margin::symmetric(9, 7)).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    let dot = match st.as_str() {
+                                        "in" => Color32::from_rgb(0x3f, 0xd0, 0x8a),
+                                        "waiting" => Color32::from_rgb(0xff, 0xb0, 0x20),
+                                        "" => t.text_faint,
+                                        _ => Color32::from_rgb(0xff, 0x4d, 0x5e),
+                                    };
+                                    let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                                    ui.painter().circle_filled(r.center(), 4.0, dot);
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                        ui.label(RichText::new(name).font(font(12.5)).strong().color(t.text)).on_hover_text(how);
+                                        let state = match st.as_str() {
+                                            "in" => "signed in",
+                                            "waiting" => "signing in…",
+                                            "" => "checking…",
+                                            _ => "not signed in",
+                                        };
+                                        ui.label(RichText::new(format!("{what} · {state}")).font(font(10.5)).color(t.text_dim));
+                                    });
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let b = |s: &str| egui::Button::new(RichText::new(s).font(font(11.5))).corner_radius(7.0);
+                                        if st == "in" {
+                                            if ui.add(b("Sign out")).on_hover_text(format!("Sign out of {name} on this computer")).clicked() {
+                                                p.flag_for("logout", brain);
+                                                p.menu_open = false;
+                                            }
+                                        } else if st != "waiting"
+                                            && ui.add(b("Log in")).on_hover_text(format!("Opens {name}'s sign-in page in your browser")).clicked()
+                                        {
+                                            p.start_login(brain);
+                                            p.menu_open = false;
+                                        }
+                                    });
+                                });
+                            });
+                            ui.add_space(4.0);
+                        }
+                    } else if p.brain == "chatgpt" {
+                        // signs in through the browser, from the panel: no terminal
+                        let name = login_names("chatgpt").0;
+                        if p.login_of("chatgpt") == "in" {
+                            ui.label(RichText::new(format!("Signed in to {name}")).font(font(11.0)).color(t.text_dim));
+                            ui.add_space(2.0);
+                            if ui.add(wide(format!("Log out of {name}"))).on_hover_text(format!("Sign out of {name} on this computer")).clicked() {
+                                p.flag_for("logout", "chatgpt");
+                                p.menu_open = false;
+                            }
+                        } else if ui.add(wide(format!("Log in with {name}"))).on_hover_text(format!("Opens {name}'s sign-in page in your browser")).clicked() {
+                            p.start_login("chatgpt");
+                            p.menu_open = false;
+                        }
+                    } else if ui.add(wide(format!("Log in to {}", p.brain_label()))).on_hover_text("Opens Terminal to log in to your own Claude account").clicked() {
+                        open_login(&p.brain, &app_title(p.app));
+                        p.menu_open = false;
+                    }
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    let out = if cfg!(windows) { format!("%USERPROFILE%\\Adzim\\{}", display(p.app)) } else { format!("~/Adzim/{}", display(p.app)) };
                     ui.label(
-                        RichText::new(format!("Adzim edits what {} has open. Finished files go to ~/Adzim/{}.", display(p.app), display(p.app)))
+                        RichText::new(format!("{} edits what {} has open. Finished files go to {out}.", bot_name(), display(p.app)))
                             .font(font(11.0))
                             .color(t.text_dim),
                     );
+                    if let Some(b) = read_build() {
+                        let ver = if b.pai_version.is_empty() { b.version.clone() } else { b.pai_version.clone() };
+                        let state = match &p.release {
+                            Some(r) => format!(" · {} available", r.version),
+                            None if b.client => " · up to date".to_string(),
+                            None => String::new(),
+                        };
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(format!("{} {ver}{state}", app_title(p.app))).font(font(11.0)).color(t.text_faint));
+                    }
                 });
             });
         let at = ui.input(|i| if i.pointer.any_click() { i.pointer.interact_pos() } else { None });
@@ -663,6 +1050,69 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
     let sep_y = ui.cursor().min.y;
     ui.painter().hline(block.min.x..=block.max.x, sep_y, Stroke::new(1.0, t.separator));
     ui.add_space(4.0);
+
+    // ---- a client build: a newer release is out (Update now installs it by itself on Windows)
+    if let Some(r) = p.release.clone().filter(|_| !p.release_dismissed) {
+        let title = app_title(p.app);
+        let inst = p.install.as_ref().and_then(|i| i.lock().ok().map(|s| (s.pct, s.ready, s.error.clone())));
+        egui::Frame::new().fill(t.well).stroke(Stroke::new(1.0, t.border)).corner_radius(10.0).inner_margin(Margin::same(10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            match &inst {
+                Some((_, true, _)) => {
+                    ui.label(RichText::new(format!("Installing {title} {}…", r.version)).font(font(12.5)).strong().color(t.text));
+                    ui.label(RichText::new(format!("{title} closes now and opens again when it is done.")).font(font(11.0)).color(t.text_dim));
+                }
+                Some((pct, false, e)) if e.is_empty() => {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(12.0).color(t.accent));
+                        let p = pct.map_or(String::new(), |f| format!(" · {:.0}%", f * 100.0));
+                        ui.label(RichText::new(format!("Downloading {title} {}{p}", r.version)).font(font(12.5)).strong().color(t.text));
+                    });
+                    ui.label(RichText::new("Keep working: it installs when the download is done.").font(font(11.0)).color(t.text_dim));
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+                }
+                _ => {
+                    ui.label(RichText::new(format!("{title} {} is available", r.version)).font(font(12.5)).strong().color(t.text));
+                    if let Some((_, _, e)) = &inst {
+                        ui.label(RichText::new(short(e, 160)).font(font(11.0)).color(Color32::from_rgb(0xff, 0x4d, 0x5e)));
+                    } else if !r.notes.is_empty() {
+                        ui.label(RichText::new(short(&r.notes, 140)).font(font(11.0)).color(t.text_dim));
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let primary = |text: &str| egui::Button::new(RichText::new(text).font(font(12.0)).strong().color(Color32::WHITE)).fill(t.accent).corner_radius(8.0);
+                        let plain = |text: &str| egui::Button::new(RichText::new(text).font(font(12.0))).corner_radius(8.0);
+                        if can_install(&r.installer) {
+                            let tip = format!("Downloads and installs {} {}, then opens it again. Save your work first.", title, r.version);
+                            if ui.add(primary(if inst.is_some() { "Try again" } else { "Update now" })).on_hover_text(tip).clicked() {
+                                p.install = Some(start_install(r.installer.clone(), r.sha256.clone(), r.size, r.version.clone(), title.clone()));
+                            }
+                            if ui.add_enabled(!r.url.is_empty(), plain("Download")).on_hover_text("Opens the download page in your browser").clicked() {
+                                open_url(&r.url);
+                            }
+                        } else if ui.add_enabled(!r.url.is_empty(), primary("Download")).on_hover_text("Opens the download page in your browser").clicked() {
+                            open_url(&r.url);
+                        }
+                        if ui.add(plain("Later")).clicked() {
+                            p.release_dismissed = true;
+                        }
+                    });
+                }
+            }
+        });
+        // the installer is ready and waits for this app to end: close (the app still asks to save open work)
+        if matches!(inst, Some((_, true, _))) && !p.closing {
+            p.closing = true;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        ui.add_space(6.0);
+    }
+
+    // ---- not signed in: the login screen takes the place of the chat
+    if p.needs_login() {
+        login_screen(ui, p, t);
+        return close;
+    }
 
     // ---- the composer's height first, so the conversation takes the rest
     let lines = p.input.split('\n').count().clamp(1, INPUT_MAX_LINES);
@@ -808,11 +1258,13 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
             let model_w = (room * 0.56).min(170.0);
             let effort_w = (room - model_w - gap).clamp(40.0, 130.0);
             let small = |s: &str| RichText::new(s).font(font(11.5)).color(t.text_dim);
-            // model
-            let models = p.models();
+            // model and effort: the owner's app only (a client build picks them for each message)
+            let client = is_client();
+            let models = if client { Vec::new() } else { p.models() };
             let cur = p.model_id();
             let cur_label = models.iter().find(|m| m.id == cur).map_or_else(|| "Default model".to_string(), |m| m.label.clone());
             let mut pick_model = None;
+            if !client {
             egui::ComboBox::from_id_salt(("adzim-model", p.brain.clone()))
                 .selected_text(small(&short(&cur_label, if compact { 10 } else { 22 })))
                 .width(model_w)
@@ -856,7 +1308,7 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
                     }
                 })
                 .response
-                .on_hover_text("Effort: how deeply Adzim thinks (higher = more careful, slower)");
+                .on_hover_text("Effort: how deeply the AI thinks (higher = more careful, slower)");
             if let Some(e) = pick_effort {
                 if e.is_empty() {
                     p.effort.remove(&p.brain);
@@ -864,6 +1316,7 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
                     p.effort.insert(p.brain.clone(), e);
                 }
                 p.save_settings();
+            }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if p.busy {
@@ -911,6 +1364,72 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
     close
 }
 
+/// The login screen: Claude (a client build) or ChatGPT is signed in to in the browser (the brain runs `claude auth login`
+/// or `codex login` with no window), and the panel follows it through `login.json`. The editor never sees a terminal.
+fn login_screen(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) {
+    let waiting = p.login_state == "waiting";
+    let brain = p.login_for.clone();
+    let (name, company) = login_names(&brain);
+    ui.add_space((ui.available_height() * 0.12).min(48.0));
+    ui.vertical_centered(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
+        avatar(ui.painter(), r.center(), 28.0, t);
+        ui.add_space(12.0);
+        ui.label(RichText::new(format!("Sign in to {name}")).font(font(16.0)).strong().color(t.text));
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(if is_client() {
+                format!("{} uses two AI brains: Claude for design work, ChatGPT for the rest.\nSign in to {name} once on this computer: it opens in your browser.", bot_name())
+            } else {
+                format!("Adzim works with your own {name} account.\nSign in once on this computer: it opens in your browser.")
+            })
+                .font(font(12.0))
+                .color(t.text_dim),
+        );
+        ui.add_space(16.0);
+        if waiting {
+            ui.horizontal(|ui| {
+                let w = 18.0 + 8.0 + ui.painter().layout_no_wrap("Waiting for you in the browser…".into(), font(12.0), t.text).size().x;
+                ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
+                ui.add(egui::Spinner::new().size(18.0).color(t.accent));
+                ui.label(RichText::new("Waiting for you in the browser…").font(font(12.0)).color(t.text));
+            });
+            if !p.login_detail.is_empty() {
+                ui.add_space(2.0);
+                ui.label(RichText::new(&p.login_detail).font(font(11.0)).color(t.text_dim));
+            }
+            ui.add_space(12.0);
+            let again = egui::Button::new(RichText::new("Open the sign-in page again").font(font(12.0))).corner_radius(8.0).min_size(vec2(220.0, 30.0));
+            if ui.add_enabled(!p.login_url.is_empty(), again).on_hover_text("If the browser did not open, or you closed it").clicked() {
+                open_url(&p.login_url);
+            }
+            ui.add_space(4.0);
+            if ui.add(egui::Button::new(RichText::new("Cancel").font(font(12.0))).frame(false)).clicked() {
+                p.flag("login_cancel");
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32(POLL_SECS));
+        } else {
+            let b = egui::Button::new(RichText::new(format!("Log in with {name}")).font(font(13.5)).strong().color(Color32::WHITE))
+                .fill(t.accent)
+                .corner_radius(10.0)
+                .min_size(vec2(220.0, 36.0));
+            if ui.add(b).on_hover_text(format!("Opens {name}'s sign-in page in your browser")).clicked() {
+                p.start_login(&brain);
+            }
+            if !p.login_detail.is_empty() && p.login_state == "error" || p.login_detail.contains("Try again") {
+                ui.add_space(8.0);
+                ui.label(RichText::new(&p.login_detail).font(font(11.5)).color(Color32::from_rgb(0xff, 0x4d, 0x5e)));
+            }
+        }
+        ui.add_space(18.0);
+        ui.label(
+            RichText::new(format!("Your password goes only to {company}'s own page.\n{}'s work counts toward your {name} plan.", bot_name()))
+                .font(font(10.5))
+                .color(t.text_faint),
+        );
+    });
+}
+
 fn window(ctx: &egui::Context, p: &mut Panel) {
     let t = Tokens::of(&ctx.global_style().visuals);
     let frame = egui::Frame::window(&ctx.global_style()).corner_radius(14.0).inner_margin(Margin::symmetric(12, 10));
@@ -947,6 +1466,7 @@ pub fn show(ctx: &egui::Context, app: &'static str) {
         p.open = !p.open;
     }
     p.poll(false);
+    p.release_tick();
     if p.open {
         p.ensure_brain();
         window(ctx, p);
@@ -964,11 +1484,106 @@ pub fn show(ctx: &egui::Context, app: &'static str) {
             if busy {
                 ui.painter().circle_filled(rect.right_top() + vec2(-4.0, 4.0), 4.5, Color32::from_rgb(0xff, 0xb0, 0x20));
             }
-            if resp.on_hover_text("Adzim (⌘⇧A)").clicked() {
+            if resp.on_hover_text(format!("Adzim ({SHORTCUT})")).clicked() {
                 p.open = !p.open;
             }
         });
     if p.open || busy {
         ctx.request_repaint_after(std::time::Duration::from_secs_f32(POLL_SECS));
     }
+}
+
+// ---- AiClient's "Update now" (Windows): the new installer is downloaded and checked here, the app closes (the editor
+// can still save), and once it is gone the installer runs by itself (/SILENT: a progress window, no questions). It
+// closes the other AiClient app if that is open, installs over this version and opens this app again (/RELAUNCH).
+
+/// An update being installed: how much of the installer is here, it is ready (the app now closes), or what went wrong.
+#[derive(Debug, Default)]
+pub struct Install {
+    pub pct: Option<f32>,
+    pub ready: bool,
+    pub error: String,
+}
+
+pub type InstallState = std::sync::Arc<std::sync::Mutex<Install>>;
+
+/// Starts "Update now": downloads `installer` (`size` bytes, `sha256` from latest.json) in the background, checks it,
+/// and leaves a hidden PowerShell waiting for this process to end, which then runs it and reopens `app`.
+pub fn start_install(installer: String, sha256: String, size: u64, version: String, app: String) -> InstallState {
+    let state: InstallState = std::sync::Arc::default();
+    let st = state.clone();
+    let fail = move |st: &InstallState, e: String| {
+        if let Ok(mut s) = st.lock() {
+            s.error = e;
+        }
+    };
+    let _ = std::thread::Builder::new().name("aiclient-install".into()).spawn(move || {
+        let safe = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '.').collect::<String>();
+        let dest = std::env::temp_dir().join(format!("AiClient-Setup-{}.exe", safe(&version)));
+        let _ = std::fs::remove_file(&dest);
+        let mut c = std::process::Command::new("curl");
+        c.args(["-fsSL", "--max-time", "1800", "-o"]).arg(&dest).arg(&installer).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        let Ok(mut child) = install_no_window(&mut c).spawn() else { return fail(&st, "Could not start the download (curl).".into()) };
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(s)) => break s,
+                Ok(None) => {
+                    let got = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+                    if let Ok(mut s) = st.lock() {
+                        s.pct = (size > 0).then(|| (got as f32 / size as f32).min(1.0));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
+                Err(e) => return fail(&st, format!("The download stopped: {e}")),
+            }
+        };
+        if !status.success() {
+            return fail(&st, "The download did not finish. Check the internet connection and try again.".into());
+        }
+        // the file is the one latest.json names (its SHA-256), not a broken or swapped download
+        let q = |s: &str| s.replace('\'', "''");
+        let path = dest.to_string_lossy().to_string();
+        if !sha256.is_empty() {
+            let mut h = std::process::Command::new("powershell.exe");
+            h.args(["-NoProfile", "-Command", &format!("(Get-FileHash -LiteralPath '{}' -Algorithm SHA256).Hash", q(&path))]);
+            let got = install_no_window(&mut h).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+            if !got.eq_ignore_ascii_case(sha256.trim()) {
+                let _ = std::fs::remove_file(&dest);
+                return fail(&st, "The downloaded update did not match its checksum, so it was not installed.".into());
+            }
+        }
+        let script = format!(
+            "Wait-Process -Id {} -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2; Start-Process -FilePath '{}' -ArgumentList '/SILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS','/RELAUNCH=\"{}\"'",
+            std::process::id(),
+            q(&path),
+            q(&app).replace('"', "")
+        );
+        let mut w = std::process::Command::new("powershell.exe");
+        w.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        match install_no_window(&mut w).spawn() {
+            Ok(_) => {
+                if let Ok(mut s) = st.lock() {
+                    s.pct = Some(1.0);
+                    s.ready = true;
+                }
+            }
+            Err(e) => fail(&st, format!("Could not start the installer: {e}")),
+        }
+    });
+    state
+}
+
+/// Hides the console window of a program started for the update (Windows).
+fn install_no_window(c: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    c
+}
+
+/// "Update now" is offered: Windows (the installer is a Windows program) and a latest.json that names the installer.
+pub fn can_install(installer: &str) -> bool {
+    cfg!(windows) && installer.starts_with("https://")
 }
