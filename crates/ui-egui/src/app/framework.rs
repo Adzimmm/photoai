@@ -782,7 +782,11 @@ impl PhotocraftApp {
         crate::shortcut_dispatch::update_view_shortcut_target(self, ctx);
         embed::before_input(ctx, |mut output: FrameOutput| {
             // keys typed in the Agent chat box run no app shortcut (nor Undo/Redo/Delete from the keyboard's menu keys)
-            if crate::adzim_panel::typing() {
+            #[cfg(not(target_arch = "wasm32"))]
+            let typing = crate::adzim_panel::typing() || crate::tools::generative_fill::typing();
+            #[cfg(target_arch = "wasm32")]
+            let typing = false;
+            if typing {
                 use craft::ui::runtime::commands::FireSource;
                 let keys = |f: &craft::ui::runtime::commands::Fired| {
                     f.source == FireSource::Key

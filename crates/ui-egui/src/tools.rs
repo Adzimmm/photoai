@@ -31,6 +31,8 @@ pub mod path_components;
 pub mod perspective_crop_ui;
 pub mod perspective_ui;
 pub mod place_action_bar;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod generative_fill;
 pub mod puppet_ui;
 pub mod retouch_ui;
 pub mod selection_brush_preview;

@@ -151,6 +151,12 @@ pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
 ///
 /// For an empty pixel layer, "Add from device" shows as a text button.
 fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, ctx: &egui::Context) {
+    // AdzimKraf: Generative Fill (ChatGPT) with a selection; its prompt or progress row takes the whole bar
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::tools::generative_fill::controls(app, ui) {
+        cx.more_menu(ui);
+        return;
+    }
     let target_layer = app.session.active().and_then(|s| s.active_layer);
     let layer_param = if let Some(id) = target_layer { json!({"layer": id.0}) } else { json!({}) };
 

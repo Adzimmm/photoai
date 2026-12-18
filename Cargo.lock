@@ -7088,6 +7088,7 @@ dependencies = [
  "photocraft-testkit",
  "photocraft-text",
  "photocraft-vector",
+ "png 0.18.1",
  "rayon",
  "robius-share",
  "roxmltree 0.21.2",
