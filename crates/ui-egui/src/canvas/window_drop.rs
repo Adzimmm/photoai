@@ -94,6 +94,9 @@ pub(super) fn take(ui: &mut egui::Ui, rect: Rect) -> Option<OsFiles> {
 /// placed in the document, anywhere else they open. Run after the document area drew, so the canvas rect is this
 /// pass's.
 pub(super) fn open(app: &mut PhotocraftApp, ctx: &egui::Context, files: OsFiles) {
+    if over_agent_panel(ctx) {
+        return;
+    }
     let at = app.cursor_pos(ctx);
     let mut to = app.drop_to(ctx, at);
     // The files go to the document the canvas shows there, which the drop activates, as a press does: on a pane of
@@ -116,3 +119,10 @@ pub(super) fn open(app: &mut PhotocraftApp, ctx: &egui::Context, files: OsFiles)
 #[cfg(test)]
 #[path = "window_drop/tests.rs"]
 mod tests;
+
+/// Files dropped on the Agent panel (drawn over the interface, which writes its area under "agent-panel-drop-rect"
+/// while it is open) are the panel's to attach: the editor neither places nor opens them.
+fn over_agent_panel(ctx: &egui::Context) -> bool {
+    let Some(rect) = ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique("agent-panel-drop-rect"))) else { return false };
+    ctx.input(|i| i.pointer.hover_pos().or(i.pointer.latest_pos())).is_some_and(|p| rect.contains(p))
+}

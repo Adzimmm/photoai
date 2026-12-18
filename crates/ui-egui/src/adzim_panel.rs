@@ -14,7 +14,7 @@
 //! - `models.json`      the brain's catalog {brain: [{"id", "label", "efforts": [..]}]}, for the pickers
 //! - `stop`, `clear`    present once: stop the answer being made / start a new conversation
 //!
-//! The "A" button at the bottom right, or ⌘⇧A, opens and closes it.
+//! The robot button at the bottom right, or ⌘⇧A, opens and closes it.
 //!
 //! AiClient (`"client": true` in the build's `adzim/build.json`, the build given to clients, mostly on Windows): Claude
 //! only (each client signs in to their own Claude account from the panel), its own data folder (`ADZIM_DIR` from its launcher), and new versions announced from the public release
@@ -40,7 +40,7 @@ const MAX_FILES: usize = 10;
 const CLAUDE_MODELS: [(&str, &str); 4] = [("fable", "Fable 5.2"), ("opus", "Opus 5.5"), ("sonnet", "Sonnet 5.5"), ("haiku", "Haiku 5.5")];
 const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
-/// The colours, from the app's own theme plus Adzim's blue (the "A" button's).
+/// The colours, from the app's own theme plus Adzim's blue (the robot button's).
 #[derive(Clone, Copy)]
 struct Tokens {
     accent: Color32,
@@ -132,6 +132,12 @@ struct Panel {
     login_detail: String,
     login_url: String,
     login_mtime: Option<SystemTime>,
+    /// Each brain's plan usage (the header's ring), from the brain's `usage.json`; the details card is open; Refresh
+    /// was pressed (until the brain writes the usage again).
+    usage: BTreeMap<String, Usage>,
+    usage_mtime: Option<SystemTime>,
+    usage_open: bool,
+    usage_refreshing: bool,
 }
 
 /// A newer client release from `latest.json`: {"version", "url", "notes", "installer", "sha256", "size"}.
@@ -186,10 +192,9 @@ fn brains() -> &'static [(&'static str, &'static str)] {
     &BRAINS
 }
 
-/// The brains the panel signs in to itself (no terminal, through `login.json`): both in a client build, ChatGPT in the
-/// owner's own app (where Claude Code is signed in to in Terminal).
+/// The brains the panel signs in to itself (no terminal, through `login.json`): Claude Code and Codex, in every build.
 fn login_brains() -> &'static [&'static str] {
-    if is_client() { &["claude", "chatgpt"] } else { &["chatgpt"] }
+    &["claude", "chatgpt"]
 }
 
 /// A brain's name, and the company whose page its sign-in opens.
@@ -199,7 +204,7 @@ fn login_names(brain: &str) -> (&'static str, &'static str) {
 
 /// The assistant's name on screen: "Bots" in a client build, "Adzim" in the owner's own app.
 fn bot_name() -> &'static str {
-    if is_client() { "Bots" } else { "Adzim" }
+    if is_client() { "Bots" } else { "Agent" }
 }
 
 /// "1.10" > "1.9": dotted numbers compared part by part.
@@ -248,26 +253,6 @@ fn open_url(url: &str) {
     #[cfg(not(windows))]
     let mut c = std::process::Command::new("/usr/bin/open");
     let _ = c.arg(url).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
-}
-
-/// Opens a command window with the brain's login (Windows: the app's own tools come first on the PATH it inherits).
-#[cfg(windows)]
-fn open_login(brain: &str, app: &str) {
-    use std::os::windows::process::CommandExt;
-    let cmd = if brain == "chatgpt" { "codex login" } else { "claude auth login" };
-    // `start` gives the login a console window of its own; the line goes to cmd as it is (raw)
-    let line = format!("/c start \"\" cmd /k \"echo {app}: log in, then go back and send your message again. & {cmd}\"");
-    let _ = no_window(&mut std::process::Command::new("cmd.exe")).raw_arg(line).spawn();
-}
-
-/// Opens Terminal with the brain's login (`claude auth login` or `codex login`).
-#[cfg(not(windows))]
-fn open_login(brain: &str, app: &str) {
-    let cmd = if brain == "chatgpt" { "codex login" } else { "claude auth login" };
-    let script = format!(
-        "tell application \"Terminal\"\nactivate\ndo script \"export PATH=$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH; echo '{app}: log in, then go back and send your message again.'; {cmd}\"\nend tell"
-    );
-    let _ = std::process::Command::new("/usr/bin/osascript").arg("-e").arg(script).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
 }
 
 /// The app's name as the editor sees it: the client build's own ("VectorAI (Client)"), or the display name.
@@ -444,6 +429,10 @@ impl Panel {
             login_detail: String::new(),
             login_url: String::new(),
             login_mtime: None,
+            usage: BTreeMap::new(),
+            usage_mtime: None,
+            usage_open: false,
+            usage_refreshing: false,
             dir,
         };
         p.poll(true);
@@ -493,7 +482,7 @@ impl Panel {
         }
         self.started = Some(Instant::now());
         let Some(script) = brain_script() else {
-            self.note = format!("{}'s Adzim brain is missing (Resources/adzim/kraf_otak.py)", display(self.app));
+            self.note = format!("{}'s Agent brain is missing (Resources/adzim/kraf_otak.py)", display(self.app));
             return;
         };
         let log = std::fs::File::create(self.dir.join("otak.log")).ok();
@@ -517,7 +506,7 @@ impl Panel {
                 self.child = Some(c);
                 self.note.clear();
             }
-            Err(e) => self.note = format!("Could not start Adzim's brain: {e}"),
+            Err(e) => self.note = format!("Could not start the Agent's brain: {e}"),
         }
     }
 
@@ -573,6 +562,20 @@ impl Panel {
                 }
             }
             self.pick_login();
+        }
+        // each brain's plan usage, as the brain last wrote it
+        let uf = self.dir.join("usage.json");
+        let um = std::fs::metadata(&uf).and_then(|m| m.modified()).ok();
+        if um != self.usage_mtime {
+            if self.usage_mtime.is_some() {
+                self.usage_refreshing = false;
+            }
+            self.usage_mtime = um;
+            if let Some(o) = read_json(&uf).and_then(|v| v.as_object().cloned()) {
+                for (brain, u) in o {
+                    self.usage.insert(brain, Usage::from_json(&u));
+                }
+            }
         }
         let path = self.dir.join("state.json");
         let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
@@ -635,13 +638,16 @@ impl Panel {
         let st = |b: &str| self.logins.get(b).map_or("", |l| l.0.as_str()).to_string();
         let waiting = login_brains().iter().find(|b| st(b) == "waiting");
         let out = login_brains().iter().find(|b| matches!(st(b).as_str(), "out" | "error"));
-        self.login_for = waiting.or(out).map_or(String::new(), |b| (*b).to_string());
+        // the owner's app: the brain picked comes first, so its own state shows (not the other brain's)
+        let picked = login_brains().iter().find(|b| **b == self.brain && matches!(st(b).as_str(), "waiting" | "out" | "error"));
+        let first = if is_client() { waiting.or(out) } else { picked.or(waiting).or(out) };
+        self.login_for = first.map_or(String::new(), |b| (*b).to_string());
         let (state, detail, url) = self.logins.get(&self.login_for).cloned().unwrap_or_default();
         (self.login_state, self.login_detail, self.login_url) = (state, detail, url);
     }
 
     /// A brain the panel signs in to is not signed in on this computer: the panel shows its login screen (the owner's
-    /// app: only while ChatGPT is the brain picked; a client build needs both).
+    /// app: only for the brain picked; a client build needs both).
     fn needs_login(&self) -> bool {
         !self.login_for.is_empty() && (is_client() || self.brain == self.login_for)
     }
@@ -694,7 +700,7 @@ impl Panel {
             let out = {
                 // Windows' own Open dialog, through PowerShell (no extra crate)
                 let ps = format!(
-                    "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect = $true; $d.Title = 'References for Adzim ({})'; if ($d.ShowDialog() -eq 'OK') {{ [Console]::OutputEncoding = [Text.Encoding]::UTF8; $d.FileNames }}",
+                    "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect = $true; $d.Title = 'References for Agent ({})'; if ($d.ShowDialog() -eq 'OK') {{ [Console]::OutputEncoding = [Text.Encoding]::UTF8; $d.FileNames }}",
                     app.replace('\'', "''")
                 );
                 no_window(std::process::Command::new("powershell.exe").args(["-NoProfile", "-STA", "-Command", &ps])).output()
@@ -702,7 +708,7 @@ impl Panel {
             #[cfg(not(windows))]
             let out = {
                 let script = format!(
-                    "set fs to choose file with prompt \"References for Adzim ({app})\" with multiple selections allowed\nset out to \"\"\nrepeat with f in fs\nset out to out & POSIX path of f & linefeed\nend repeat\nreturn out"
+                    "set fs to choose file with prompt \"References for Agent ({app})\" with multiple selections allowed\nset out to \"\"\nrepeat with f in fs\nset out to out & POSIX path of f & linefeed\nend repeat\nreturn out"
                 );
                 std::process::Command::new("/usr/bin/osascript").arg("-e").arg(script).output()
             };
@@ -716,10 +722,115 @@ impl Panel {
     }
 }
 
-/// Adzim's round mark: the accent disc with an "A".
+/// One usage window of a brain's plan (a 5-hour or 7-day limit): how much is used and when it resets.
+#[derive(Clone, Debug, Default)]
+struct UsageWindow {
+    label: String,
+    used: f32,
+    resets: Option<f64>,
+}
+
+/// A brain's plan usage as the brain last wrote it to `usage.json` {brain: {"windows", "context", "plan", "updated"}}.
+#[derive(Clone, Debug, Default)]
+struct Usage {
+    windows: Vec<UsageWindow>,
+    ctx_used: u64,
+    ctx_limit: u64,
+    plan: String,
+    updated: f64,
+}
+
+impl Usage {
+    fn from_json(p: &Value) -> Self {
+        let windows = p["windows"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|w| UsageWindow {
+                        label: w["label"].as_str().unwrap_or("limit").to_string(),
+                        used: w["used"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0) as f32,
+                        resets: w["resets"].as_f64(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Usage {
+            windows,
+            ctx_used: p["context"]["used"].as_u64().unwrap_or(0),
+            ctx_limit: p["context"]["limit"].as_u64().unwrap_or(0),
+            plan: p["plan"].as_str().unwrap_or("").to_string(),
+            updated: p["updated"].as_f64().unwrap_or_else(now_secs),
+        }
+    }
+
+    /// What the ring shows: the fullest plan window (the one that will stop work first), else the context in use.
+    fn fraction(&self) -> Option<f32> {
+        if let Some(w) = self.windows.iter().map(|w| w.used).reduce(f32::max) {
+            return Some(w);
+        }
+        (self.ctx_limit > 0).then(|| (self.ctx_used as f32 / self.ctx_limit as f32).clamp(0.0, 1.0))
+    }
+}
+
+fn now_secs() -> f64 {
+    now_ms() as f64 / 1000.0
+}
+
+/// "in 3 h 20 min", "in 2 d 4 h" from now to `at` (epoch seconds).
+fn until(at: f64) -> String {
+    let s = (at - now_secs()).max(0.0) as u64;
+    let (d, h, m) = (s / 86_400, (s % 86_400) / 3600, (s % 3600) / 60);
+    if d > 0 { format!("in {d} d {h} h") } else if h > 0 { format!("in {h} h {m} min") } else { format!("in {m} min") }
+}
+
+/// 31k, 1.2M tokens.
+fn tokens(n: u64) -> String {
+    if n >= 1_000_000 { format!("{:.1}M", n as f64 / 1e6) } else if n >= 1000 { format!("{}k", n / 1000) } else { n.to_string() }
+}
+
+/// The usage ring's colour: calm, then a warning, then red as the limit nears.
+fn usage_colour(f: f32) -> Color32 {
+    if f >= 0.85 { Color32::from_rgb(0xff, 0x4d, 0x5e) } else if f >= 0.6 { Color32::from_rgb(0xff, 0xb3, 0x40) } else { Color32::from_rgb(0x3f, 0xd0, 0x8a) }
+}
+
+/// The small ring: a track and the used part drawn clockwise from the top.
+fn ring(p: &egui::Painter, c: Pos2, r: f32, f: Option<f32>, t: &Tokens) {
+    p.circle_stroke(c, r, Stroke::new(2.5, t.border));
+    let Some(f) = f.filter(|f| *f > 0.0) else { return };
+    let n = (48.0 * f).ceil().max(2.0) as usize;
+    let pts: Vec<Pos2> = (0..=n)
+        .map(|k| {
+            let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * f * k as f32 / n as f32;
+            c + vec2(a.cos(), a.sin()) * r
+        })
+        .collect();
+    p.add(egui::Shape::line(pts, Stroke::new(2.5, usage_colour(f))));
+}
+
+/// Adzim's round mark, as PremiereAI's: the accent disc with a small robot.
 fn avatar(p: &egui::Painter, center: Pos2, r: f32, t: &Tokens) {
-    p.circle_filled(center, r, t.accent);
-    p.text(center, Align2::CENTER_CENTER, "A", font(r * 1.05), Color32::WHITE);
+    robot(p, center, r, t.accent);
+}
+
+/// The robot on a disc of `fill`: a rounded head with ears and an antenna, its eyes and smile in the disc's colour.
+fn robot(p: &egui::Painter, center: Pos2, r: f32, fill: Color32) {
+    p.circle_filled(center, r, fill);
+    let w = Color32::WHITE;
+    let c = center + vec2(0.0, r * 0.12);
+    let head = Rect::from_center_size(c, vec2(r * 1.06, r * 0.82));
+    p.rect_filled(head, CornerRadius::same((r * 0.22).round().clamp(1.0, 255.0) as u8), w);
+    for dx in [-1.0, 1.0] {
+        let ear = Rect::from_center_size(c + vec2(dx * r * 0.62, 0.0), vec2(r * 0.14, r * 0.34));
+        p.rect_filled(ear, CornerRadius::same((r * 0.06).round().clamp(0.0, 255.0) as u8), w);
+    }
+    let top = head.top();
+    p.line_segment([pos2(c.x, top), pos2(c.x, top - r * 0.2)], Stroke::new((r * 0.09).max(1.0), w));
+    p.circle_filled(pos2(c.x, top - r * 0.26), (r * 0.1).max(1.0), w);
+    for dx in [-1.0, 1.0] {
+        p.circle_filled(c + vec2(dx * r * 0.22, -r * 0.08), (r * 0.11).max(1.0), fill);
+    }
+    let sm = r * 0.16;
+    p.line_segment([c + vec2(-sm, r * 0.18), c + vec2(sm, r * 0.18)], Stroke::new((r * 0.08).max(1.0), fill));
 }
 
 /// A reference chip: a paperclip and the file's name; `remove` draws a ✕ and returns its click.
@@ -837,6 +948,8 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
     let mut close = false;
     let width = ui.available_width();
     let full = ui.max_rect();
+    // the editor leaves a file dropped here to the panel (no Place or import window): see `place::over_agent_panel`
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("agent-panel-drop-rect"), full));
 
     // ---- header: the mark (its menu), the name and the status, the brain switch, close
     let seg: Vec<(&str, &str, std::sync::Arc<egui::Galley>)> =
@@ -899,7 +1012,7 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
     let mut pick_brain = None;
     for (id, label, g) in seg {
         let r = Rect::from_min_size(pos2(x, pill.min.y + 2.0), vec2(g.size().x + 20.0, 22.0));
-        let resp = ui.interact(r, ui.id().with(("adzim-brain", id)), Sense::click()).on_hover_text(format!("Adzim's brain: {label}"));
+        let resp = ui.interact(r, ui.id().with(("adzim-brain", id)), Sense::click()).on_hover_text(format!("Agent's brain: {label}"));
         let on = p.brain == id;
         if on {
             ui.painter().rect_filled(r, 11.0, t.accent);
@@ -915,9 +1028,144 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
     if let Some(b) = pick_brain {
         p.brain = b.to_string();
         p.save_settings();
+        p.pick_login();
+    }
+    // the plan's usage, as PremiereAI shows it: a small ring and its %, left of the switch (left of close when stacked
+    // or in a client build, where it is the fuller of the two brains)
+    let usage_brain = if is_client() {
+        let f = |b: &str| p.usage.get(b).and_then(Usage::fraction).unwrap_or(-1.0);
+        if f("chatgpt") > f("claude") { "chatgpt".to_string() } else { "claude".to_string() }
+    } else {
+        p.brain.clone()
+    };
+    // only while that brain is signed in on this computer: signed out, the last account's usage is not shown
+    let signed = p.login_of(&usage_brain) == "in";
+    if !signed {
+        p.usage_open = false;
+    }
+    let usage = if signed { p.usage.get(&usage_brain).cloned() } else { None };
+    let usage_name = login_names(&usage_brain).0;
+    let frac = usage.as_ref().and_then(Usage::fraction);
+    let pct = frac.map_or("–".to_string(), |f| format!("{:.0}%", f * 100.0));
+    let pg = ui.painter().layout_no_wrap(pct, font(11.0), frac.map_or(t.text_faint, usage_colour));
+    let ring_w = if signed { 16.0 + 4.0 + pg.size().x } else { 0.0 };
+    let ring_right = if stacked || is_client() { close_r.min.x - 8.0 } else { pill.min.x - 10.0 };
+    let ring_r = Rect::from_min_size(pos2(ring_right - ring_w, head.center().y - 9.0), vec2(ring_w, 18.0));
+    if signed {
+        ring(ui.painter(), pos2(ring_r.min.x + 8.0, ring_r.center().y), 7.0, frac, t);
+        ui.painter().galley(pos2(ring_r.min.x + 20.0, ring_r.center().y - pg.size().y / 2.0), pg, t.text);
+    }
+    let ring_resp = ui.interact(ring_r.expand(3.0), ui.scope_id().with("adzim-usage"), if signed { Sense::click() } else { Sense::hover() });
+    if signed && ring_resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let usage_opened_now = ring_resp.clicked() && !p.usage_open;
+    if ring_resp.clicked() {
+        p.usage_open = !p.usage_open;
+        p.menu_open = false;
+    }
+    let updated = |u: &Usage| {
+        let ago = ((now_secs() - u.updated).max(0.0) / 60.0).round() as u64;
+        if ago == 0 { "Updated just now".to_string() } else if ago < 120 { format!("Updated {ago} min ago") } else { format!("Updated {} h ago", ago / 60) }
+    };
+    if !p.usage_open && signed {
+        ring_resp.on_hover_ui(|ui| {
+            ui.label(RichText::new(format!("{usage_name} usage")).font(font(12.5)).strong());
+            match &usage {
+                None => {
+                    ui.label(format!("Shows after the first message with {usage_name}."));
+                }
+                Some(u) => {
+                    for w in &u.windows {
+                        let reset = w.resets.map_or(String::new(), |r| format!(" · resets {}", until(r)));
+                        ui.label(RichText::new(format!("{} limit: {:.0}% used{reset}", w.label, w.used * 100.0)).color(usage_colour(w.used)));
+                    }
+                    if u.ctx_limit > 0 {
+                        ui.label(format!("Context: {} of {} tokens", tokens(u.ctx_used), tokens(u.ctx_limit)));
+                    }
+                    if !u.plan.is_empty() {
+                        ui.label(format!("Plan: {}", u.plan));
+                    }
+                    ui.label(RichText::new(updated(u)).color(t.text_faint));
+                }
+            }
+            ui.label(RichText::new("Click for details").color(t.text_faint));
+        });
+    }
+    if p.usage_open {
+        let area = egui::Area::new(egui::Id::unique("adzim-usage-card"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos2((ring_r.max.x - 250.0).max(full.min.x + 6.0), ring_r.max.y + 8.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).corner_radius(12.0).inner_margin(Margin::same(12)).show(ui, |ui| {
+                    ui.set_width(236.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{usage_name} usage")).font(font(13.0)).strong().color(t.text));
+                        if let Some(plan) = usage.as_ref().map(|u| u.plan.clone()).filter(|p| !p.is_empty()) {
+                            ui.label(RichText::new(plan).font(font(11.0)).color(t.text_dim));
+                        }
+                    });
+                    ui.add_space(6.0);
+                    // one bar: its label and %, the bar, and a line under it
+                    let bar = |ui: &mut egui::Ui, label: &str, f: f32, note: String, colour: Color32| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(label).font(font(12.0)).color(t.text));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(RichText::new(format!("{:.0}%", f * 100.0)).font(font(12.0)).strong().color(colour));
+                            });
+                        });
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
+                        ui.painter().rect_filled(r, 3.0, t.well);
+                        ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * f.clamp(0.0, 1.0), r.height())), 3.0, colour);
+                        if !note.is_empty() {
+                            ui.label(RichText::new(note).font(font(11.0)).color(t.text_dim));
+                        }
+                        ui.add_space(6.0);
+                    };
+                    match &usage {
+                        None => {
+                            ui.label(RichText::new(format!("Shows after the first message with {usage_name}, or press Refresh.")).font(font(12.0)).color(t.text_dim));
+                            ui.add_space(6.0);
+                        }
+                        Some(u) => {
+                            for w in &u.windows {
+                                let note = w.resets.map_or(String::new(), |r| format!("Resets {}", until(r)));
+                                bar(ui, &format!("{} limit", w.label), w.used, note, usage_colour(w.used));
+                            }
+                            if u.ctx_limit > 0 {
+                                let f = u.ctx_used as f32 / u.ctx_limit as f32;
+                                bar(ui, "Context", f, format!("{} of {} tokens", tokens(u.ctx_used), tokens(u.ctx_limit)), t.accent_hover);
+                            }
+                            ui.label(RichText::new(updated(u)).font(font(11.0)).color(t.text_faint));
+                        }
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let waiting = p.usage_refreshing || p.busy;
+                        let b = ui.add_enabled(!waiting, egui::Button::new(RichText::new(if waiting { "Refreshing…" } else { "Refresh" }).font(font(12.0))).corner_radius(8.0));
+                        let tip = if usage_brain == "claude" { "Asks Claude for its current limits (one tiny request)" } else { "Reads ChatGPT's current limits (no request)" };
+                        if b.on_hover_text(tip).clicked() {
+                            p.ensure_brain();
+                            p.flag_for("usage_refresh", &usage_brain);
+                            p.usage_refreshing = true;
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.add(egui::Button::new(RichText::new("Close").font(font(12.0))).frame(false)).clicked() {
+                                p.usage_open = false;
+                            }
+                        });
+                    });
+                });
+            });
+        // a click elsewhere (never the click that opened it), or Escape, closes it
+        let at = ui.input(|i| if i.pointer.any_click() { i.pointer.interact_pos() } else { None });
+        let outside = !usage_opened_now && at.is_some_and(|q| !area.response.rect.contains(q) && !ring_r.expand(3.0).contains(q));
+        if outside || ui.input(|i| i.key_pressed(Key::Escape)) {
+            p.usage_open = false;
+        }
     }
     let text_x = head.min.x + 42.0;
-    let right = if stacked || is_client() { close_r.min.x - 6.0 } else { pill.min.x - 8.0 };
+    let right = ring_r.min.x - 6.0;
     let pc = ui.painter().with_clip_rect(Rect::from_min_max(pos2(text_x, head.min.y), pos2(right, head.max.y)));
     pc.text(pos2(text_x, head.center().y - 8.0), Align2::LEFT_CENTER, bot_name(), font(14.5), t.text);
     pc.circle_filled(pos2(text_x + 4.0, head.center().y + 9.0), 3.5, dot);
@@ -941,18 +1189,24 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
                     ui.add_space(8.0);
                     ui.separator();
                     ui.add_space(4.0);
-                    let wide = |text: String| egui::Button::new(RichText::new(text).font(font(12.0))).corner_radius(8.0).min_size(vec2(230.0, 26.0));
-                    if is_client() {
-                        // both brains, picked for each message: one row each, with its own sign-in
+                    {
+                        // each brain on its own row: its sign-in on this computer, Log in or Sign out
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("AI brains").font(font(12.5)).color(t.text));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new("Automatic").font(font(11.0)).color(t.text_dim))
-                                    .on_hover_text(format!("{} picks the brain for each message", bot_name()));
+                                if is_client() {
+                                    ui.label(RichText::new("Automatic").font(font(11.0)).color(t.text_dim))
+                                        .on_hover_text(format!("{} picks the brain for each message", bot_name()));
+                                }
                             });
                         });
                         ui.add_space(4.0);
-                        for (brain, what, how) in [("claude", "Design work", "Opus 5.5 · medium effort"), ("chatgpt", "Everything else", "newest Sol model · default effort")] {
+                        let rows = if is_client() {
+                            [("claude", "Design work", "Opus 5.5 · medium effort"), ("chatgpt", "Everything else", "newest Sol model · default effort")]
+                        } else {
+                            [("claude", "Claude Code", "Your own Claude account"), ("chatgpt", "Codex", "Your own ChatGPT account")]
+                        };
+                        for (brain, what, how) in rows {
                             let st = p.login_of(brain).to_string();
                             let name = login_names(brain).0;
                             egui::Frame::new().fill(t.well).corner_radius(9.0).inner_margin(Margin::symmetric(9, 7)).show(ui, |ui| {
@@ -995,23 +1249,6 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
                             });
                             ui.add_space(4.0);
                         }
-                    } else if p.brain == "chatgpt" {
-                        // signs in through the browser, from the panel: no terminal
-                        let name = login_names("chatgpt").0;
-                        if p.login_of("chatgpt") == "in" {
-                            ui.label(RichText::new(format!("Signed in to {name}")).font(font(11.0)).color(t.text_dim));
-                            ui.add_space(2.0);
-                            if ui.add(wide(format!("Log out of {name}"))).on_hover_text(format!("Sign out of {name} on this computer")).clicked() {
-                                p.flag_for("logout", "chatgpt");
-                                p.menu_open = false;
-                            }
-                        } else if ui.add(wide(format!("Log in with {name}"))).on_hover_text(format!("Opens {name}'s sign-in page in your browser")).clicked() {
-                            p.start_login("chatgpt");
-                            p.menu_open = false;
-                        }
-                    } else if ui.add(wide(format!("Log in to {}", p.brain_label()))).on_hover_text("Opens Terminal to log in to your own Claude account").clicked() {
-                        open_login(&p.brain, &app_title(p.app));
-                        p.menu_open = false;
                     }
                     ui.add_space(8.0);
                     ui.separator();
@@ -1142,7 +1379,7 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
                         avatar(ui.painter(), r.center(), 28.0, t);
                         ui.add_space(10.0);
                     }
-                    ui.label(RichText::new("Hi, I'm Adzim").font(font(16.0)).strong().color(t.text));
+                    ui.label(RichText::new("Hi, I'm Agent").font(font(16.0)).strong().color(t.text));
                     ui.add_space(2.0);
                     ui.label(
                         RichText::new(format!("Tell me what to do with this {},\nor attach files as references.", what(p.app)))
@@ -1237,7 +1474,7 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
                                 .text_color(t.text)
                                 .desired_rows(lines)
                                 .desired_width(edit_w)
-                                .hint_text("Message Adzim…  (Shift+Enter for a new line)"),
+                                .hint_text("Message Agent…  (Shift+Enter for a new line)"),
                         )
                     })
                     .inner
@@ -1279,7 +1516,7 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
                     }
                 })
                 .response
-                .on_hover_text(format!("{} model for Adzim", p.brain_label()));
+                .on_hover_text(format!("{} model for Agent", p.brain_label()));
             if let Some(m) = pick_model {
                 p.model.insert(p.brain.clone(), m);
                 // an effort the new model lacks goes back to its default
@@ -1381,7 +1618,7 @@ fn login_screen(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) {
             RichText::new(if is_client() {
                 format!("{} uses two AI brains: Claude for design work, ChatGPT for the rest.\nSign in to {name} once on this computer: it opens in your browser.", bot_name())
             } else {
-                format!("Adzim works with your own {name} account.\nSign in once on this computer: it opens in your browser.")
+                format!("Works with your own {name} account.\nSign in once on this computer: it opens in your browser.")
             })
                 .font(font(12.0))
                 .color(t.text_dim),
@@ -1423,7 +1660,7 @@ fn login_screen(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) {
         }
         ui.add_space(18.0);
         ui.label(
-            RichText::new(format!("Your password goes only to {company}'s own page.\n{}'s work counts toward your {name} plan.", bot_name()))
+            RichText::new(format!("Your password goes only to {company}'s own page.\nThe work done here counts toward your {name} plan."))
                 .font(font(10.5))
                 .color(t.text_faint),
         );
@@ -1435,10 +1672,10 @@ fn window(ctx: &egui::Context, p: &mut Panel) {
     let frame = egui::Frame::window(&ctx.global_style()).corner_radius(14.0).inner_margin(Margin::symmetric(12, 10));
     let mut close = false;
     // a fixed size (its contents fill whatever height they are given, so a resizable window would keep growing),
-    // above the "A" button
+    // above the robot button
     let screen = ctx.content_rect();
     let size = vec2(380.0_f32.min(screen.width() - 32.0), 580.0_f32.min(screen.height() - 120.0).max(300.0));
-    egui::Window::new("Adzim")
+    egui::Window::new("Agent")
         .id(egui::Id::unique("adzim_panel"))
         .title_bar(false)
         .frame(frame)
@@ -1455,10 +1692,17 @@ fn window(ctx: &egui::Context, p: &mut Panel) {
     if close {
         p.open = false;
         p.menu_open = false;
+        p.input_focused = false;
     }
 }
 
-/// Draws the "A" button and, when open, the panel. Call once per frame, after the app's own interface.
+/// Whether the editor is typing in the Adzim chat box: the app then runs none of the shortcuts those keys fired
+/// (the panel is drawn after the app's interface, so the key stage can take its keys for the canvas's tools).
+pub fn typing() -> bool {
+    PANEL.lock().ok().and_then(|g| g.as_ref().map(|p| p.open && p.input_focused)).unwrap_or(false)
+}
+
+/// Draws the robot button and, when open, the panel. Call once per frame, after the app's own interface.
 pub fn show(ctx: &egui::Context, app: &'static str) {
     let Ok(mut guard) = PANEL.lock() else { return };
     let p = guard.get_or_insert_with(|| Panel::new(app));
@@ -1470,6 +1714,8 @@ pub fn show(ctx: &egui::Context, app: &'static str) {
     if p.open {
         p.ensure_brain();
         window(ctx, p);
+    } else {
+        ctx.data_mut(|d| d.remove::<egui::Rect>(egui::Id::unique("agent-panel-drop-rect")));
     }
     let busy = p.busy || !p.pending.is_empty();
     let t = Tokens::of(&ctx.global_style().visuals);
@@ -1479,12 +1725,11 @@ pub fn show(ctx: &egui::Context, app: &'static str) {
         .show(ctx, |ui| {
             let (rect, resp) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
             let fill = if resp.hovered() { t.accent_hover } else { t.accent };
-            ui.painter().circle_filled(rect.center(), 16.0, fill);
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, "A", font(17.0), Color32::WHITE);
+            robot(ui.painter(), rect.center(), 16.0, fill);
             if busy {
                 ui.painter().circle_filled(rect.right_top() + vec2(-4.0, 4.0), 4.5, Color32::from_rgb(0xff, 0xb0, 0x20));
             }
-            if resp.on_hover_text(format!("Adzim ({SHORTCUT})")).clicked() {
+            if resp.on_hover_text(format!("Agent ({SHORTCUT})")).clicked() {
                 p.open = !p.open;
             }
         });

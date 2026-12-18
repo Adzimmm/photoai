@@ -780,7 +780,17 @@ impl PhotocraftApp {
         let gate = crate::menus::command_gate(self);
         let latched = self.ui.shell.latched;
         crate::shortcut_dispatch::update_view_shortcut_target(self, ctx);
-        embed::before_input(ctx, |output: FrameOutput| {
+        embed::before_input(ctx, |mut output: FrameOutput| {
+            // keys typed in the Agent chat box run no app shortcut (nor Undo/Redo/Delete from the keyboard's menu keys)
+            if crate::adzim_panel::typing() {
+                use craft::ui::runtime::commands::FireSource;
+                let keys = |f: &craft::ui::runtime::commands::Fired| {
+                    f.source == FireSource::Key
+                        || (f.source == FireSource::Menu && matches!(f.command.id.as_str(), "edit.undo" | "edit.redo" | "edit.clear" | "edit.delete"))
+                };
+                output.fired.retain(|f| !keys(f));
+                output.dimmed.retain(|f| !keys(f));
+            }
             crate::shortcut_dispatch::record_chrome_toggles(ctx, &output.chrome_toggles);
             self.framework.fired.extend(output.fired);
             self.framework.delivered.extend(output.delivered);
