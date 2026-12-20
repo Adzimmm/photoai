@@ -364,6 +364,9 @@ impl eframe::App for PhotocraftApp {
             if crate::adzim_panel::chatgpt_signed_in() {
                 self.ui.panels.context_task_bar = true; // the Generative buttons are on it
             }
+            if let Some(id) = crate::adzim_panel::take_undo() {
+                let _ = crate::menus::invoke(self, &ui.ctx().clone(), id, serde_json::json!({})); // nothing to undo is no error
+            }
             crate::tools::generative_fill::poll(self, ui.ctx());
             crate::tools::upscale::poll(self, ui.ctx());
         }

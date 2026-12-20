@@ -437,6 +437,7 @@ fn prompt_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, ask: Ask) {
     let mut prompt = std::mem::take(&mut s.prompt);
     let focus = s.focus;
     let busy = again && s.current.as_ref().is_some_and(Gen::running);
+    let undo = if s.typing && prompt.is_empty() { crate::adzim_panel::undo_key(ui) } else { None };
     drop(s);
 
     let width = if again { 200.0 } else { 260.0 };
@@ -481,6 +482,8 @@ fn prompt_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, ask: Ask) {
     drop(s);
     if generate && !close {
         start(app, prompt.trim().to_string(), ask);
+    } else if let Some(id) = undo {
+        let _ = crate::menus::invoke(app, &ui.ctx().clone(), id, serde_json::json!({})); // nothing to undo is no error
     }
 }
 
@@ -1311,5 +1314,21 @@ mod tests {
         crate::menus::invoke(&mut app, &ctx, "edit.generativeFill", json!({})).unwrap();
         assert!(super::super::place_action_bar::eligible(&app), "the bar shows");
         assert_eq!(app.ui.tool, crate::state::Tool::RectMarquee, "ready to select");
+    }
+
+    #[test]
+    fn undo_and_redo_are_told_apart_and_taken_from_the_field() {
+        let pressed = |modifiers: egui::Modifiers| {
+            let key = egui::Event::Key { key: egui::Key::Z, physical_key: None, pressed: true, repeat: false, modifiers };
+            let input = egui::RawInput { events: vec![key], ..Default::default() };
+            let mut got = (None, None);
+            crate::testing::run_ui(&egui::Context::default(), input, |ui| {
+                got = (crate::adzim_panel::undo_key(ui), crate::adzim_panel::undo_key(ui));
+            });
+            got
+        };
+        assert_eq!(pressed(egui::Modifiers::COMMAND), (Some("edit.undo"), None));
+        assert_eq!(pressed(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT), (Some("edit.redo"), None));
+        assert_eq!(pressed(egui::Modifiers::NONE), (None, None));
     }
 }

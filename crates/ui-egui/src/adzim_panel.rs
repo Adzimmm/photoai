@@ -134,6 +134,8 @@ struct Panel {
     login_mtime: Option<SystemTime>,
     /// ChatGPT was just signed in to; taken by [`chatgpt_signed_in`].
     signed_in: bool,
+    /// Undo or Redo pressed in the empty chat box, for the document; taken by [`take_undo`].
+    undo: Option<&'static str>,
     /// Each brain's plan usage (the header's ring), from the brain's `usage.json`; the details card is open; Refresh
     /// was pressed (until the brain writes the usage again).
     usage: BTreeMap<String, Usage>,
@@ -432,6 +434,7 @@ impl Panel {
             login_url: String::new(),
             login_mtime: None,
             signed_in: false,
+            undo: None,
             usage: BTreeMap::new(),
             usage_mtime: None,
             usage_open: false,
@@ -1352,6 +1355,7 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
 
     // ---- not signed in: the login screen takes the place of the chat
     if p.needs_login() {
+        p.input_focused = false; // no chat box here to hold the keys
         login_screen(ui, p, t);
         return close;
     }
@@ -1458,6 +1462,9 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
                 p.files.remove(k);
             }
             ui.add_space(4.0);
+        }
+        if p.input_focused && p.input.is_empty() {
+            p.undo = undo_key(ui).or(p.undo);
         }
         let edit_w = ui.available_width();
         let r = ui
@@ -1705,6 +1712,25 @@ fn window(ctx: &egui::Context, p: &mut Panel) {
 /// (the panel is drawn after the app's interface, so the key stage can take its keys for the canvas's tools).
 pub fn typing() -> bool {
     PANEL.lock().ok().and_then(|g| g.as_ref().map(|p| p.open && p.input_focused)).unwrap_or(false)
+}
+
+/// Undo or Redo pressed this frame, taken from the text field about to be drawn. An empty field has nothing of its own to
+/// take back, so its caller runs the command on the document.
+pub fn undo_key(ui: &egui::Ui) -> Option<&'static str> {
+    ui.input_mut(|i| {
+        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) {
+            Some("edit.redo")
+        } else if i.consume_key(Modifiers::COMMAND, Key::Z) {
+            Some("edit.undo")
+        } else {
+            None
+        }
+    })
+}
+
+/// The Undo or Redo pressed in the empty chat box since this was last asked: the command to run on the document.
+pub fn take_undo() -> Option<&'static str> {
+    PANEL.lock().ok().and_then(|mut g| g.as_mut().and_then(|p| p.undo.take()))
 }
 
 /// Whether ChatGPT was signed in to since this was last asked.
