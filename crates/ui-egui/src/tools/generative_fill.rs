@@ -55,6 +55,8 @@ struct Job {
 #[derive(Clone)]
 struct Target {
     doc: u64,
+    /// The canvas it was made for: on another size (an undo, a crop) the picture would land in the wrong place.
+    canvas: Rect,
     rect: Rect,
     selection: Surface,
     /// The layer that was active: the new one goes above it.
@@ -75,6 +77,8 @@ struct Gen {
     target: Target,
     prompt: String,
     made: Vec<PathBuf>,
+    /// How many were asked for so far, failed ones too: each has its own number and file.
+    asked: usize,
     index: usize,
     /// The layer showing `made[index]`, once the first picture is in.
     layer: Option<LayerId>,
@@ -98,6 +102,9 @@ struct State {
     grows: bool,
     /// The document whose view makes room around the canvas once the Crop tool is up ([`expand_button`]).
     room: Option<u64>,
+    /// The last expanded document, its canvas and the picture's part of it, until its new area is filled. A crop can fill that
+    /// area with the background colour, so after a cancelled or failed run nothing else tells it from the picture.
+    unfilled: Option<(u64, Rect, Rect)>,
     /// Focus the prompt on the next draw.
     focus: bool,
     /// The prompt has keyboard focus: the app's shortcuts leave its keys alone (see `framework_before_input`).
@@ -201,7 +208,7 @@ enum Row {
 fn current_row(app: &PhotocraftApp) -> Option<Row> {
     let st = app.session.active()?;
     let s = state();
-    let g = s.current.as_ref().filter(|g| g.target.doc == st.doc.id.0)?;
+    let g = s.current.as_ref().filter(|g| g.target.doc == st.doc.id.0 && g.target.canvas == st.doc.bounds())?;
     if g.layer.is_none() && g.running() {
         return Some(Row::Working(g.started.elapsed().as_secs()));
     }
@@ -393,9 +400,6 @@ fn pick_menu(ui: &mut egui::Ui, title: &'static str, shown: String, tip: &'stati
 fn prompt_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, ask: Ask) {
     let again = ask == Ask::Again;
     let mut s = state();
-    if again && s.prompt.is_empty() {
-        s.prompt = s.current.as_ref().map(|g| g.prompt.clone()).unwrap_or_default();
-    }
     let mut prompt = std::mem::take(&mut s.prompt);
     let focus = s.focus;
     let busy = again && s.current.as_ref().is_some_and(Gen::running);
@@ -466,9 +470,10 @@ fn short(s: &str, n: usize) -> String {
 
 fn cancel() {
     let mut s = state();
+    let fill = s.current.as_ref().is_some_and(|g| !g.target.expand);
     finish(&mut s);
-    s.editing = true; // back to the prompt
-    s.focus = true;
+    s.editing = fill; // back to the prompt; Generative Expand has none
+    s.focus = fill;
 }
 
 #[cfg(unix)]
@@ -498,14 +503,14 @@ fn start(app: &mut PhotocraftApp, prompt: String, ask: Ask) {
     };
     let target = match target {
         Ok(t) => t,
-        Err(e) => return crate::notices::error(app, format!("Generative fill: {e}")),
+        Err(e) => return crate::notices::error(app, format!("{}: {e}", if ask == Ask::Expand { "Generative expand" } else { "Generative fill" })),
     };
     let mut s = state();
     if !again {
         finish(&mut s);
     }
     let made_now = s.picks().count;
-    let first = s.current.as_ref().map_or(0, |g| g.made.len());
+    let first = s.current.as_ref().map_or(0, |g| g.asked);
     let jobs = (0..made_now)
         .map(|i| {
             let (tx, rx) = std::sync::mpsc::channel();
@@ -520,13 +525,23 @@ fn start(app: &mut PhotocraftApp, prompt: String, ask: Ask) {
     match s.current.as_mut() {
         Some(g) => {
             g.prompt = prompt.clone();
+            g.asked += made_now;
             g.jobs = jobs;
             g.errors.clear();
             g.started = Instant::now();
         }
         None => {
-            s.current =
-                Some(Gen { target, prompt: prompt.clone(), made: Vec::new(), index: 0, layer: None, jobs, errors: Vec::new(), started: Instant::now() });
+            s.current = Some(Gen {
+                target,
+                prompt: prompt.clone(),
+                made: Vec::new(),
+                asked: made_now,
+                index: 0,
+                layer: None,
+                jobs,
+                errors: Vec::new(),
+                started: Instant::now(),
+            });
         }
     }
     s.prompt = prompt;
@@ -554,7 +569,7 @@ fn prepare(app: &PhotocraftApp) -> Result<Target, String> {
     let pad = (b.width().max(b.height()) as f32 * 0.35) as i32 + 32;
     let r = Rect::new(b.x0 - pad, b.y0 - pad, b.x1 + pad, b.y1 + pad).intersect(&canvas);
     let dir = write_request(doc, r, sel, false)?;
-    Ok(Target { doc: doc.id.0, rect: r, selection: sel.clone(), above: st.active_layer, dir, expand: false })
+    Ok(Target { doc: doc.id.0, canvas, rect: r, selection: sel.clone(), above: st.active_layer, dir, expand: false })
 }
 
 /// The crop frame in whole pixels, when it is upright.
@@ -584,11 +599,26 @@ fn kept_area(app: &PhotocraftApp) -> Result<Option<Rect>, String> {
     if inside.is_empty() {
         return Err("the crop frame is outside the image".into());
     }
+    if let Some((_, _, kept)) = state().unfilled.filter(|(id, canvas, _)| *id == doc.id.0 && *canvas == frame && *canvas == doc.bounds()) {
+        return Ok(Some(kept));
+    }
     let layer = st.active_layer.filter(|id| super::place_action_bar::is_image_layer(st, *id)).and_then(|id| doc.layer(id));
-    let layer = layer.map(|l| super::place_action_bar::bounds(doc, l).intersect(&inside));
+    let layer = layer.map(|l| (l, super::place_action_bar::bounds(doc, l))).filter(|(l, b)| l.surface().is_some_and(|s| is_photo(s, *b)));
+    let layer = layer.map(|(_, b)| b.intersect(&inside));
     let kept = picture_area(&photocraft_compose::render(doc, inside).px, inside, layer).ok_or("there is no picture in the crop frame")?;
     let empty = [kept.x0 - frame.x0, kept.y0 - frame.y0, frame.x1 - kept.x1, frame.y1 - kept.y1];
     Ok(empty.iter().any(|side| *side > 2).then_some(kept))
+}
+
+/// Whether `s` is opaque nearly all over `b`: a photo, not a cut-out whose background is the canvas.
+fn is_photo(s: &Surface, b: Rect) -> bool {
+    const N: i32 = 24;
+    if !s.format().alpha {
+        return true;
+    }
+    let at = |i: i32, from: i32, size: i32| from + (i64::from(size) * i64::from(2 * i + 1) / i64::from(2 * N)) as i32;
+    let solid = |i: i32| s.pixel(at(i % N, b.x0, b.width() as i32), at(i / N, b.y0, b.height() as i32)).last().is_some_and(|a| *a >= 0.5);
+    !b.is_empty() && (0..N * N).filter(|i| solid(*i)).count() as i32 >= N * N * 97 / 100
 }
 
 /// Where the picture is in `px`, the composite over `r`: without the transparent sides, and only `layer` (the active
@@ -621,8 +651,14 @@ fn prepare_expand(app: &mut PhotocraftApp) -> Result<Target, String> {
     let kept = kept_area(app)?.ok_or("pull the crop frame past the edge of the image first")?;
     let frame = upright_frame(app).ok_or("the crop frame is rotated: reset it first")?;
     // a frame on the whole canvas crops nothing
-    if app.session.active().is_some_and(|st| st.doc.bounds() != frame) && !crate::crop_ui::apply(app) {
-        return Err("the crop could not be applied".into());
+    if app.session.active().is_some_and(|st| st.doc.bounds() != frame) {
+        // ChatGPT fills the new area, so the crop's own Content-Aware Fill stays out of it
+        let fill = std::mem::take(&mut app.ui.tool_options.crop.fill);
+        let done = crate::crop_ui::apply(app);
+        app.ui.tool_options.crop.fill = fill;
+        if !done {
+            return Err("the crop could not be applied".into());
+        }
     }
     if app.session.active().is_some_and(|st| st.doc.selection.is_some()) {
         app.run("select.deselect", serde_json::json!({}))?;
@@ -635,9 +671,10 @@ fn prepare_expand(app: &mut PhotocraftApp) -> Result<Target, String> {
     let x = |v: i32| canvas.x0 + ((v - frame.x0) as f64 * kx).round() as i32;
     let y = |v: i32| canvas.y0 + ((v - frame.y0) as f64 * ky).round() as i32;
     let kept = Rect::new(x(kept.x0), y(kept.y0), x(kept.x1), y(kept.y1)).intersect(&canvas);
+    state().unfilled = Some((doc.id.0, canvas, kept));
     let selection = margins(canvas, kept);
     let dir = write_request(doc, canvas, &selection, true)?;
-    Ok(Target { doc: doc.id.0, rect: canvas, selection, above: doc.layers.last().map(|l| l.id), dir, expand: true })
+    Ok(Target { doc: doc.id.0, canvas, rect: canvas, selection, above: doc.layers.last().map(|l| l.id), dir, expand: true })
 }
 
 /// A mask over `canvas`: full outside `kept`, fading out a little way into it along the sides the canvas grew on.
@@ -955,8 +992,9 @@ pub fn poll(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let place = g.made.first().filter(|_| g.layer.is_none() && here).map(|path| (g.target.clone(), g.prompt.clone(), path.clone()));
     let nothing = !running && g.made.is_empty();
     if nothing {
+        let fill = !g.target.expand;
         finish(&mut s);
-        s.editing = true;
+        s.editing = fill;
     } else if !app.session.documents().iter().any(|st| st.doc.id.0 == g.target.doc) {
         finish(&mut s); // the image was closed
         return;
@@ -968,7 +1006,11 @@ pub fn poll(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some((target, prompt, path)) = place {
         match place_layer(app, &target, &prompt, &path) {
             Ok(layer) => {
-                if let Some(g) = state().current.as_mut() {
+                let mut s = state();
+                if target.expand {
+                    s.unfilled = None;
+                }
+                if let Some(g) = s.current.as_mut() {
                     g.layer = Some(layer);
                 }
             }
@@ -990,6 +1032,9 @@ pub fn poll(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// The picture at `path`, fitted to the target's area, in the document's own format.
 fn pixels(app: &PhotocraftApp, target: &Target, path: &Path) -> Result<Surface, String> {
     let doc = &app.session.active().filter(|st| st.doc.id.0 == target.doc).ok_or("switch back to the image it was made for")?.doc;
+    if doc.bounds() != target.canvas {
+        return Err("the image changed size since".into());
+    }
     let (rgba, w, h) = read_png(path)?;
     let px = resize(&rgba, w, h, target.rect.width() as u32, target.rect.height() as u32);
     let mut surface = Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, target.rect, &px);
@@ -1100,6 +1145,7 @@ mod tests {
             let job = Gen {
                 target: t.clone(),
                 prompt: String::new(),
+                asked: made.len(),
                 made,
                 index: 0,
                 layer: Some(id),
@@ -1166,5 +1212,28 @@ mod tests {
         busy[3] = [0.0, 0.0, 0.0, 1.0];
         assert_eq!(picture_area(&busy, r, Some(photo)), Some(r), "something else is there");
         assert_eq!(picture_area(&vec![[0.0; 4]; 800], r, Some(photo)), None, "empty");
+    }
+
+    #[test]
+    fn a_cut_out_is_no_photo_and_a_resized_image_takes_no_old_picture() {
+        let b = Rect::new(5, 5, 105, 65);
+        let layer = |keep: &dyn Fn(usize) -> bool| {
+            let px: Vec<u8> = (0..6000).flat_map(|i| [200, 10, 10, if keep(i) { 255 } else { 0 }]).collect();
+            Surface::from_interleaved(photocraft_color::PixelFormat::RGBA8, b, &px)
+        };
+        assert!(is_photo(&layer(&|_| true), b));
+        assert!(!is_photo(&layer(&|i| i % 100 > 30), b));
+
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+        app.sync_views();
+        app.session.execute("select.rect", json!({"x": 60, "y": 20, "width": 40, "height": 30})).unwrap();
+        let t = prepare(&app).unwrap();
+        solid(&t.dir.join("a.png"), 50, 50, [255, 0, 0, 255]);
+        app.session.execute("image.canvasSize", json!({"width": 300, "height": 100, "anchor": "center"})).unwrap();
+        let before = app.session.active().unwrap().doc.walk().len();
+        assert!(place_layer(&mut app, &t, "", &t.dir.join("a.png")).unwrap_err().contains("changed size"));
+        assert_eq!(app.session.active().unwrap().doc.walk().len(), before);
+        let _ = std::fs::remove_dir_all(&t.dir);
     }
 }

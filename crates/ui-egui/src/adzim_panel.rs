@@ -369,11 +369,11 @@ fn brain_command(script: &std::path::Path) -> std::process::Command {
             return c;
         }
         let mut c = std::process::Command::new("python");
-        c.arg("-I").arg(script);
+        c.args(["-I", "-B"]).arg(script); // -B: no cache files inside the app, which would break its signature
         return c;
     }
     let mut c = std::process::Command::new("python3");
-    c.arg("-I").arg(script);
+    c.args(["-I", "-B"]).arg(script); // -B: no cache files inside the app, which would break its signature
     c
 }
 
