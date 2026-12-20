@@ -298,7 +298,7 @@ fn suggestions(app: &str) -> &'static [&'static str] {
     }
 }
 
-fn data_dir(app: &str) -> PathBuf {
+pub(crate) fn data_dir(app: &str) -> PathBuf {
     // the launcher's choice wins (a client build keeps its data in a folder of its own)
     if let Some(d) = std::env::var_os("ADZIM_DIR").map(PathBuf::from).filter(|d| d.is_absolute()) {
         return d;

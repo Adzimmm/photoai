@@ -23,11 +23,11 @@ use crate::PhotocraftApp;
 /// The longest side sent to ChatGPT: the model works near 1.5 MP, so more is only a slower upload.
 const MAX_SIDE: u32 = 1536;
 
-/// How many variations one Generate makes, as Photoshop's Generative Fill does.
-const VARIATIONS: usize = 3;
+/// The most pictures one Generate makes, and how many it makes until the editor picks fewer ([`picks_menus`]).
+const MOST: usize = 3;
 
-/// The task bar row's height, so a row never grows the bar.
-const ROW_H: f32 = 28.0;
+/// The height of the bar's own buttons, so a row lines up with them and never grows the bar.
+const ROW_H: f32 = 24.0;
 
 /// A generation's process: its id while it runs, and whether it was cancelled (maybe before it started).
 #[derive(Default)]
@@ -105,6 +105,70 @@ struct State {
     /// The prompt was drawn with focus this frame; a frame without it (the bar hid) clears `typing`.
     typing_seen: bool,
     current: Option<Gen>,
+    /// What the editor picked; read from [`picks_file`] when first asked for.
+    picks: Option<Picks>,
+    /// The models this ChatGPT account offers (id, label), newest first, and when they were read.
+    models: Option<(Instant, Vec<(String, String)>)>,
+}
+
+/// The editor's choices for every picture ChatGPT makes (Generative Fill, Generative Expand, Upscale).
+#[derive(Clone, Debug, PartialEq)]
+struct Picks {
+    /// How many pictures a click makes (Upscale makes what the size needs).
+    count: usize,
+    /// A model's id; none is the first the account offers.
+    model: Option<String>,
+}
+
+impl Picks {
+    fn parse(text: &str) -> Self {
+        let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+        let count = v["count"].as_u64().map(|n| n as usize).filter(|n| (1..=MOST).contains(n)).unwrap_or(MOST);
+        Self { count, model: v["model"].as_str().map(str::to_string) }
+    }
+
+    /// Keeps them for the next launch; if that fails, it starts with the defaults.
+    fn keep(&self) {
+        let _ = std::fs::write(picks_file(), serde_json::json!({"count": self.count, "model": self.model}).to_string());
+    }
+}
+
+impl State {
+    fn picks(&mut self) -> &mut Picks {
+        self.picks.get_or_insert_with(|| Picks::parse(&std::fs::read_to_string(picks_file()).unwrap_or_default()))
+    }
+
+    /// The account's models, from the list the Agent's brain keeps; read again now and then, as it can change.
+    fn models(&mut self) -> &[(String, String)] {
+        if self.models.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(20)) {
+            let text = std::fs::read_to_string(crate::adzim_panel::data_dir("FotoKraf").join("models.json")).unwrap_or_default();
+            self.models = Some((Instant::now(), parse_models(&text)));
+        }
+        self.models.as_ref().map_or(&[], |(_, m)| m)
+    }
+
+    /// The model in use: the picked one while the account still offers it, or the first; none before the list is in.
+    fn model(&mut self) -> Option<(String, String)> {
+        let picked = self.picks().model.clone();
+        let models = self.models();
+        models.iter().find(|m| Some(&m.0) == picked.as_ref()).or(models.first()).cloned()
+    }
+}
+
+/// The ChatGPT models in the brain's `models.json`, as (id, label).
+fn parse_models(text: &str) -> Vec<(String, String)> {
+    let v: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    let safe = |id: &str| id.starts_with(|c: char| c.is_ascii_alphanumeric()) && id.chars().all(|c| c.is_ascii_alphanumeric() || "-._".contains(c));
+    let model = |m: &serde_json::Value| {
+        let id = m["id"].as_str().filter(|id| safe(id))?;
+        Some((id.to_string(), m["label"].as_str().unwrap_or(id).to_string()))
+    };
+    v["chatgpt"].as_array().map(|l| l.iter().filter_map(model).collect()).unwrap_or_default()
+}
+
+/// Where the choices are kept, beside the Agent's settings.
+fn picks_file() -> PathBuf {
+    crate::adzim_panel::data_dir("FotoKraf").join("generative.json")
 }
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::default()));
@@ -177,6 +241,8 @@ pub fn expand_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     if sparkle_button(ui, tip, grows && is_rgb(app)) {
         start(app, String::new(), Ask::Expand);
     }
+    model_menu(ui);
+    count_menu(ui);
     false
 }
 
@@ -265,6 +331,41 @@ fn icon_button(ui: &mut egui::Ui, icon: &'static str, label: &'static str, enabl
     craft::ui::buttons::IconButton::new(craft::behavior::IconId::new(icon)).label(label).tooltip(label).enabled(enabled).show(ui).clicked()
 }
 
+/// The menu of ChatGPT models: the pick is used by every picture from here on, Upscale's too.
+pub fn model_menu(ui: &mut egui::Ui) {
+    let (models, now) = {
+        let mut s = state();
+        (s.models().to_vec(), s.model())
+    };
+    let Some(now) = now else { return };
+    let names: Vec<(String, String)> = models.iter().map(|(id, label)| (id.clone(), label.clone())).collect();
+    let short_name = now.1.trim_start_matches("GPT-").to_string();
+    if let Some(i) = pick_menu(ui, "ChatGPT model", short_name, "The ChatGPT model that makes the pictures (medium effort)", &names, &now.0) {
+        let mut s = state();
+        s.picks().model = Some(models[i].0.clone());
+        s.picks().keep();
+    }
+}
+
+/// How many pictures the next click makes: 1 to [`MOST`].
+fn count_menu(ui: &mut egui::Ui) {
+    let now = state().picks().count;
+    let names: Vec<(String, String)> = (1..=MOST).map(|n| (n.to_string(), format!("{n} {}", if n == 1 { "picture" } else { "pictures" }))).collect();
+    if let Some(i) = pick_menu(ui, "Pictures to make", format!("\u{d7}{now}"), "How many pictures ChatGPT makes to choose from", &names, &now.to_string()) {
+        let mut s = state();
+        s.picks().count = i + 1;
+        s.picks().keep();
+    }
+}
+
+/// A button showing `shown` that opens a list of `names` (id, label) with `now` ticked; the index picked from it.
+fn pick_menu(ui: &mut egui::Ui, title: &'static str, shown: String, tip: &'static str, names: &[(String, String)], now: &str) -> Option<usize> {
+    use craft::ui::contract::{Entry, PopupKind, Props as _, Show as _, Trigger};
+    let button = craft::ui::buttons::Button::new(shown).tooltip(tip).popup(PopupKind::Menu).show(ui);
+    let entries: Vec<_> = names.iter().enumerate().map(|(i, (id, label))| Entry::new(i, label.clone()).checked(id == now)).collect();
+    craft::ui::menu::Menu::new(title).opened_by(&button, Trigger::Click).pick(ui, &entries).picked
+}
+
 /// The prompt, Generate and close.
 fn prompt_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, ask: Ask) {
     let again = ask == Ask::Again;
@@ -279,11 +380,12 @@ fn prompt_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, ask: Ask) {
 
     let width = if again { 200.0 } else { 260.0 };
     let (mut generate, mut close, mut focused) = (false, false, false);
-    ui.allocate_ui_with_layout(egui::vec2(width + 130.0, ROW_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        let resp = ui.add_sized(
-            egui::vec2(width, 24.0),
-            egui::TextEdit::singleline(&mut prompt).hint_text("What to generate? (optional)").margin(egui::vec2(8.0, 4.0)),
-        );
+    // in parts no wider than what they hold: the bar takes its width from that, and wraps a part that asks for more
+    let row = egui::Layout::left_to_right(egui::Align::Center);
+    let (mut enter, mut escape) = (false, false);
+    ui.allocate_ui_with_layout(egui::vec2(width, ROW_H), row, |ui| {
+        let resp = ui
+            .add_sized(egui::vec2(width, 24.0), egui::TextEdit::singleline(&mut prompt).hint_text("What to generate? (optional)").margin(egui::vec2(8.0, 4.0)));
         // asked for until it sticks: the bar is measured once unseen when its width changes, which drops the focus
         if focus && !resp.has_focus() {
             resp.request_focus();
@@ -291,10 +393,15 @@ fn prompt_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, ask: Ask) {
             state().focus = false;
         }
         focused = resp.has_focus();
-        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let escape = (resp.has_focus() || resp.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        escape = (resp.has_focus() || resp.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Escape));
+    });
+    model_menu(ui);
+    count_menu(ui);
+    ui.allocate_ui_with_layout(egui::vec2(112.0, ROW_H), row, |ui| {
         let accent = ui.visuals().selection.bg_fill;
-        let button = egui::Button::new(egui::RichText::new("Generate").color(egui::Color32::WHITE)).fill(accent).corner_radius(12.0).min_size(egui::vec2(78.0, 24.0));
+        let button =
+            egui::Button::new(egui::RichText::new("Generate").color(egui::Color32::WHITE)).fill(accent).corner_radius(12.0).min_size(egui::vec2(78.0, 24.0));
         generate = (ui.add_enabled(!busy, button).clicked() || enter) && !busy;
         close = icon_button(ui, "close", if again { "Done" } else { "Close" }, true) || escape;
     });
@@ -357,7 +464,7 @@ pub(super) fn notify(app: &mut PhotocraftApp, msg: impl Into<String>, error: boo
     app.ui.status_error = error;
 }
 
-/// Sends the selection to ChatGPT, `VARIATIONS` times, each on its own thread. The pixels and the mask are taken now;
+/// Sends the selection to ChatGPT, as many times as the editor picked, each on its own thread. The pixels and the mask are taken now;
 /// with [`Ask::Again`] the variations go to the layer already made, with the same area.
 fn start(app: &mut PhotocraftApp, prompt: String, ask: Ask) {
     let again = ask == Ask::Again;
@@ -374,8 +481,9 @@ fn start(app: &mut PhotocraftApp, prompt: String, ask: Ask) {
     if !again {
         finish(&mut s);
     }
+    let made_now = s.picks().count;
     let first = s.current.as_ref().map_or(0, |g| g.made.len());
-    let jobs = (0..VARIATIONS)
+    let jobs = (0..made_now)
         .map(|i| {
             let (tx, rx) = std::sync::mpsc::channel();
             let process = Arc::new(Mutex::new(Process::default()));
@@ -394,14 +502,15 @@ fn start(app: &mut PhotocraftApp, prompt: String, ask: Ask) {
             g.started = Instant::now();
         }
         None => {
-            s.current = Some(Gen { target, prompt: prompt.clone(), made: Vec::new(), index: 0, layer: None, jobs, errors: Vec::new(), started: Instant::now() });
+            s.current =
+                Some(Gen { target, prompt: prompt.clone(), made: Vec::new(), index: 0, layer: None, jobs, errors: Vec::new(), started: Instant::now() });
         }
     }
     s.prompt = prompt;
     s.editing = false;
     s.typing = false;
     drop(s);
-    notify(app, format!("Generative fill: ChatGPT is making {VARIATIONS} variations"), false);
+    notify(app, format!("Generative fill: ChatGPT is making {made_now} {}", if made_now == 1 { "picture" } else { "variations" }), false);
 }
 
 /// Writes `source.png` (the composite around the selection) and `mask.png` (white where the selection is) to a new
@@ -686,11 +795,18 @@ pub(super) fn run_codex(ask: &str, images: &[PathBuf], process: &Mutex<Process>)
     let mut cmd = codex_command();
     cmd.args(["exec", "--json", "--skip-git-repo-check", "--ignore-user-config", "-s", "read-only"]);
     cmd.args(OFF.iter().flat_map(|f| ["--disable", f]));
-    cmd.args(["-c", "approval_policy=\"never\"", "-c", "web_search=\"disabled\""]);
+    cmd.args(["-c", "approval_policy=\"never\"", "-c", "web_search=\"disabled\"", "-c", "model_reasoning_effort=\"medium\""]);
+    let model = state().model();
+    if let Some((id, _)) = model {
+        cmd.args(["-m", &id]);
+    }
     for image in images {
         cmd.arg("-i").arg(image);
     }
-    cmd.current_dir(images.first().and_then(|i| i.parent()).unwrap_or(Path::new("."))).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    cmd.current_dir(images.first().and_then(|i| i.parent()).unwrap_or(Path::new(".")))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     let mut child = {
         let mut p = process.lock().unwrap_or_else(|e| e.into_inner());
         if p.cancelled {
@@ -725,9 +841,9 @@ pub(super) fn run_codex(ask: &str, images: &[PathBuf], process: &Mutex<Process>)
 }
 
 fn codex_home() -> PathBuf {
-    std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| {
-        std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default().join(".codex")
-    })
+    std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default().join(".codex"))
 }
 
 /// The run's id, from the first event `codex exec --json` prints.
@@ -912,7 +1028,16 @@ mod tests {
             assert!(px[0] > 0.9 && px[2] < 0.1, "red: {px:?}");
             assert_eq!(app.session.active().unwrap().doc.layer(id).unwrap().name, "Generative Fill: a red box");
 
-            let job = Gen { target: t.clone(), prompt: String::new(), made, index: 0, layer: Some(id), jobs: Vec::new(), errors: Vec::new(), started: Instant::now() };
+            let job = Gen {
+                target: t.clone(),
+                prompt: String::new(),
+                made,
+                index: 0,
+                layer: Some(id),
+                jobs: Vec::new(),
+                errors: Vec::new(),
+                started: Instant::now(),
+            };
             state().current = Some(job);
             show_variation(&mut app, 1);
             assert_eq!(state().current.take().unwrap().index, 1);
@@ -939,5 +1064,20 @@ mod tests {
     fn the_picture_comes_from_this_runs_own_folder() {
         assert_eq!(thread_id("noise\n{\"type\":\"thread.started\",\"thread_id\":\"01a2-fe\"}\n").as_deref(), Some("01a2-fe"));
         assert_eq!(thread_id("{\"thread_id\":\"../../Pictures\"}"), None);
+    }
+
+    #[test]
+    fn kept_choices_outside_the_offer_fall_back() {
+        assert_eq!(Picks::parse(r#"{"count":2,"model":"gpt-a"}"#), Picks { count: 2, model: Some("gpt-a".into()) });
+        for bad in ["", "3", r#"{"count":0}"#, r#"{"count":9,"model":null}"#] {
+            assert_eq!(Picks::parse(bad), Picks { count: MOST, model: None }, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_model_list_takes_chatgpts_models_only() {
+        let text = r#"{"claude":[{"id":"opus"}],"chatgpt":[{"id":"gpt-6.2-sol","label":"GPT-6.2-Sol"},{"id":"--yolo"},{"id":"gpt-b"}]}"#;
+        assert_eq!(parse_models(text), [("gpt-6.2-sol".into(), "GPT-6.2-Sol".into()), ("gpt-b".into(), "gpt-b".into())]);
+        assert!(parse_models("").is_empty());
     }
 }

@@ -202,6 +202,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         {
             crate::tools::generative_fill::expand_button(app, ui);
             crate::tools::upscale::menu(app, ui);
+            crate::tools::generative_fill::model_menu(ui);
         }
 
         // 2. Select Subject icon
