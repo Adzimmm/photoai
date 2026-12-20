@@ -45,6 +45,8 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     if !wanted(app) {
         return false;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::tools::generative_fill::grow_frame(app, area, ui.ctx().pixels_per_point());
     let Some(frame) = app.canvas_tools.crop.tool.frame() else { return false };
     let corners = shown_corners(app, ui, frame);
     enter_context(app);

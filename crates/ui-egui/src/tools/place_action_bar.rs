@@ -197,9 +197,12 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
             }
         }
 
-        // AdzimKraf: Upscale to HD, 2K or 4K (ChatGPT)
+        // AdzimKraf: Generative Expand, and Upscale to HD, 2K or 4K (ChatGPT)
         #[cfg(not(target_arch = "wasm32"))]
-        crate::tools::upscale::menu(app, ui);
+        {
+            crate::tools::generative_fill::expand_menu(app, ui);
+            crate::tools::upscale::menu(app, ui);
+        }
 
         // 2. Select Subject icon
         if IconButton::new(IconId::new("quick_selection")).label(tl!("Select Subject")).tooltip(tl!("Select Subject")).enabled(can_cutout).show(ui).clicked() {

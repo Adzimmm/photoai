@@ -98,6 +98,8 @@ struct State {
     expanding: bool,
     /// The crop frame reached past the canvas when it was last let go.
     grows: bool,
+    /// The frame asked for from the Generative expand menu, and its document: set once the Crop tool is up.
+    grow: Option<(u64, Rect)>,
     /// Focus the prompt on the next draw.
     focus: bool,
     /// The prompt has keyboard focus: the app's shortcuts leave its keys alone (see `framework_before_input`).
@@ -171,7 +173,9 @@ pub fn expand_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let row = if grows { None } else { current_row(app) };
     let row = row.unwrap_or_else(|| if state().expanding && grows { Row::Prompt } else { Row::Idle });
     if let Row::Idle = row {
-        if grows && ui.button("\u{2728} Generative expand").on_hover_text("Fill the new area with ChatGPT's image generation").clicked() {
+        if !grows {
+            expand_menu(app, ui);
+        } else if ui.button("\u{2728} Generative expand").on_hover_text("Fill the new area with ChatGPT's image generation").clicked() {
             let mut s = state();
             s.expanding = true;
             s.focus = true;
@@ -181,6 +185,64 @@ pub fn expand_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     }
     draw_row(app, ui, row, Ask::Expand);
     true
+}
+
+/// The shapes the Generative expand menu offers: their names and width over height; none is a quarter more on each side.
+const SHAPES: [(&str, Option<f64>); 5] =
+    [("All sides", None), ("Wide 16:9", Some(16.0 / 9.0)), ("Tall 9:16", Some(9.0 / 16.0)), ("Square 1:1", Some(1.0)), ("Portrait 4:5", Some(0.8))];
+
+/// `canvas` grown to `shape` around its middle; none when it already has that shape.
+fn grown(canvas: Rect, shape: Option<f64>) -> Option<Rect> {
+    let (w, h) = (f64::from(canvas.width()), f64::from(canvas.height()));
+    let (nw, nh) = match shape {
+        None => (w * 1.5, h * 1.5),
+        Some(r) if w / h < r => (h * r, h),
+        Some(r) => (w, w / r),
+    };
+    let (x, y) = (((nw - w) / 2.0).round() as i32, ((nh - h) / 2.0).round() as i32);
+    (x + y > 1).then(|| Rect::new(canvas.x0 - x, canvas.y0 - y, canvas.x1 + x, canvas.y1 + y))
+}
+
+/// The Generative expand button, always in the bar: a shape picked from it opens the Crop tool with the frame that big
+/// (its handles still move it) and the prompt ready.
+pub fn expand_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    use craft::ui::contract::{Entry, PopupKind, Props as _, Show as _, Trigger};
+    let Some((doc, canvas, rgb)) = app.session.active().map(|st| (st.doc.id.0, st.doc.bounds(), st.doc.mode == photocraft_doc::ColorMode::Rgb)) else { return };
+    let icon = craft::ui::primitives::IconSpec::svg(craft::behavior::IconId::new("sparkles"));
+    let button = craft::ui::buttons::Button::new(tl!("Generative expand")).icon(icon).enabled(rgb).popup(PopupKind::Menu).show(ui);
+    let entries = SHAPES.map(|(name, shape)| match grown(canvas, shape) {
+        Some(r) => Entry::new(name, format!("{name}   {} \u{d7} {}", r.width(), r.height())),
+        None => Entry::new(name, format!("{name}   already this shape")).enabled(false),
+    });
+    let picked = craft::ui::menu::Menu::new(tl!("Generative expand").to_string()).opened_by(&button, Trigger::Click).pick(ui, &entries).picked;
+    if let Some(rect) = picked.and_then(|p| SHAPES.iter().find(|s| s.0 == p)).and_then(|s| grown(canvas, s.1)) {
+        app.ui.tool = crate::state::Tool::Crop;
+        let mut s = state();
+        s.grow = Some((doc, rect));
+        s.expanding = true;
+        s.focus = true;
+        s.prompt.clear();
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Sets the frame picked in [`expand_menu`] once the Crop tool has its own, and zooms out until it shows in `area`.
+pub fn grow_frame(app: &mut PhotocraftApp, area: egui::Rect, pixels_per_point: f32) {
+    use craft::behavior::kurbo::Rect as DocRect;
+    let mut s = state();
+    if s.grow.is_none() || crate::crop_ui::frame(app).is_none() {
+        return;
+    }
+    let Some((doc, r)) = s.grow.take() else { return };
+    drop(s);
+    let Some(i) = app.session.active_index().filter(|_| app.session.active().is_some_and(|st| st.doc.id.0 == doc)) else { return };
+    app.canvas_tools.crop.tool.crop_to(craft::behavior::geometry::CropBox::new(DocRect::new(r.x0.into(), r.y0.into(), r.x1.into(), r.y1.into()), 0.0));
+    if let Some(view) = app.ui.views.get_mut(i) {
+        // room around it for the handles and this bar
+        let fit = ((area.width() - 60.0) / r.width() as f32).min((area.height() - 140.0) / r.height() as f32) * pixels_per_point;
+        view.zoom = view.zoom.min(fit.max(0.01));
+        view.center = [(r.x0 + r.x1) as f32 / 2.0, (r.y0 + r.y1) as f32 / 2.0];
+    }
 }
 
 /// What the prompt row's Generate does.
@@ -913,5 +975,17 @@ mod tests {
     fn the_picture_comes_from_this_runs_own_folder() {
         assert_eq!(thread_id("noise\n{\"type\":\"thread.started\",\"thread_id\":\"01a2-fe\"}\n").as_deref(), Some("01a2-fe"));
         assert_eq!(thread_id("{\"thread_id\":\"../../Pictures\"}"), None);
+    }
+
+    #[test]
+    fn the_expand_shapes_hold_the_whole_picture() {
+        let canvas = Rect::new(0, 0, 1080, 1080);
+        assert_eq!(grown(canvas, Some(1.0)), None, "already square");
+        let wide = grown(canvas, Some(16.0 / 9.0)).unwrap();
+        assert_eq!((wide.width(), wide.height(), wide.x0), (1920, 1080, -420));
+        let tall = grown(canvas, Some(9.0 / 16.0)).unwrap();
+        assert_eq!((tall.width(), tall.height(), tall.y0), (1080, 1920, -420));
+        let all = grown(canvas, None).unwrap();
+        assert_eq!((all.width(), all.height()), (1620, 1620));
     }
 }
