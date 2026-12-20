@@ -88,7 +88,7 @@ fn can_remove_background(app: &PhotocraftApp) -> bool {
 
 // ── anchor ──────────────────────────────────────────────────────────────────
 
-fn bounds(doc: &photocraft_doc::Document, l: &photocraft_doc::Layer) -> photocraft_geom::Rect {
+pub(super) fn bounds(doc: &photocraft_doc::Document, l: &photocraft_doc::Layer) -> photocraft_geom::Rect {
     if let Some(a) = l.artboard() {
         return a.rect;
     }
@@ -200,7 +200,9 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         // AdzimKraf: Generative Expand, and Upscale to HD, 2K or 4K (ChatGPT)
         #[cfg(not(target_arch = "wasm32"))]
         {
-            crate::tools::generative_fill::expand_button(app, ui);
+            if crate::tools::generative_fill::expand_button(ui) {
+                crate::tools::generative_fill::open_expand(app, ctx);
+            }
             crate::tools::upscale::menu(app, ui);
             crate::tools::generative_fill::model_menu(ui);
         }

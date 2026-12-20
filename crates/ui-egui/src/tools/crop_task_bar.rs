@@ -2,7 +2,7 @@
 //! under the crop frame, as in the reference application. Left to right:
 //!
 //! 1. the grip (the bar's);
-//! 2. Generative Expand, on while the frame reaches past the canvas (AdzimKraf, `generative_fill`);
+//! 2. Generative Expand (AdzimKraf, `generative_fill`);
 //! 3. the preset list: the options bar's own (`crop_ui::bar::preset_list`), so the two stay in sync;
 //! 4. Straighten: the options bar's Straighten button;
 //! 5. the ⋯ menu (the bar's);
@@ -42,6 +42,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     app.ui.task_bar_shown = None;
     // A crop applied or discarded while the bar is hidden still ends that frame's context.
     track_crop_frame(app);
+    paint_handles(app, ui, area);
     if !wanted(app) {
         return false;
     }
@@ -84,6 +85,32 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     let r = output.output.rect;
     app.ui.task_bar_shown = Some([r.min.x, r.min.y, r.max.x, r.max.y]);
     true
+}
+
+/// AdzimKraf: blue handles, edged in white, over the framework's thin white ones, which are hard to see.
+fn paint_handles(app: &PhotocraftApp, ui: &egui::Ui, area: egui::Rect) {
+    const BLUE: egui::Color32 = egui::Color32::from_rgb(0x1f, 0x7a, 0xff);
+    const ARM: f32 = 26.0;
+    let tool = &app.canvas_tools.crop.tool;
+    let Some(frame) = tool.frame().filter(|f| app.ui.tool == Tool::Crop && f.is_finite() && !tool.session().dismissed()) else { return };
+    let Some(space) = craft::ui::canvas::canvas_space(&craft::ui::runtime::env::Env::of(ui).view()) else { return };
+    let q = shown_corners(app, ui, frame).map(|corner| space.view.to_screen(corner));
+    let (u, v) = (q[1] - q[0], q[3] - q[0]);
+    if u.length() < 1.0 || v.length() < 1.0 {
+        return;
+    }
+    // a small frame keeps gaps between its handles
+    let (du, dv) = (u.normalized() * ARM.min(u.length() / 4.0), v.normalized() * ARM.min(v.length() / 4.0));
+    let corners = [[q[0] + dv, q[0], q[0] + du], [q[1] - du, q[1], q[1] + dv], [q[2] - dv, q[2], q[2] - du], [q[3] + du, q[3], q[3] - dv]];
+    let edges = [(q[0] + u / 2.0, du), (q[3] + u / 2.0, du), (q[0] + v / 2.0, dv), (q[1] + v / 2.0, dv)];
+    let mut lines: Vec<Vec<egui::Pos2>> = corners.iter().map(|c| c.to_vec()).collect();
+    lines.extend(edges.map(|(middle, along)| vec![middle - along * 0.6, middle + along * 0.6]));
+    let painter = ui.painter_at(area);
+    for (width, color) in [(8.0, egui::Color32::WHITE), (5.0, BLUE)] {
+        for line in &lines {
+            painter.add(egui::Shape::line(line.clone(), egui::Stroke::new(width, color)));
+        }
+    }
 }
 
 /// The frame's corners where this pass shows them (#20809). A default-mode drag moves the view with the frame, and the

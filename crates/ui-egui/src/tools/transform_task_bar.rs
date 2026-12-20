@@ -18,6 +18,9 @@ enum Action {
     Preset(&'static str),
     Cancel,
     Done,
+    /// Done, then Generative Expand (AdzimKraf).
+    #[cfg(not(target_arch = "wasm32"))]
+    Expand,
 }
 
 #[derive(Clone, Copy)]
@@ -98,6 +101,11 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
                 action = Some(Action::Preset(id));
             }
         }
+        // a picture dropped on the canvas opens this bar: the button is here too
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::tools::generative_fill::expand_button(ui) {
+            action = Some(Action::Expand);
+        }
         cx.more_menu(ui);
         if Button::new(tl!("Cancel")).show(ui).clicked() {
             action = Some(Action::Cancel);
@@ -117,6 +125,11 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
         }
         Some(Action::Cancel) => crate::transform_tool::cancel(app),
         Some(Action::Done) => crate::transform_tool::commit(app),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some(Action::Expand) => {
+            crate::transform_tool::commit(app);
+            crate::tools::generative_fill::open_expand(app, &ctx);
+        }
         None => {}
     }
     if shown.output.hide {

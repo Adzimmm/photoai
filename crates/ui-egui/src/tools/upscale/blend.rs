@@ -95,7 +95,13 @@ fn resample_rows(px: &[[f32; 3]], w: usize, h: usize, to: usize) -> Vec<[f32; 3]
     let wide = scale.max(1.0);
     let kernel = |x: f32| {
         let x = x.abs();
-        if x < 1.0 { 1.5 * x * x * x - 2.5 * x * x + 1.0 } else if x < 2.0 { -0.5 * x * x * x + 2.5 * x * x - 4.0 * x + 2.0 } else { 0.0 }
+        if x < 1.0 {
+            1.5 * x * x * x - 2.5 * x * x + 1.0
+        } else if x < 2.0 {
+            -0.5 * x * x * x + 2.5 * x * x - 4.0 * x + 2.0
+        } else {
+            0.0
+        }
     };
     let weights: Vec<(isize, Vec<f32>)> = (0..to)
         .map(|x| {
@@ -136,7 +142,20 @@ pub fn merge(base: &Img, made: &Img, scale: f32) -> Img {
     // what still differs once the colour drift of the neighbourhood is out
     let drift = Img { w, h, px: low_made.px.iter().zip(&low_base.px).map(|(a, b)| [a[0] - b[0], a[1] - b[1], a[2] - b[2]]).collect() };
     let even = drift.blur(sigma * 8.0);
-    let wrong = Img { w, h, px: drift.px.iter().zip(&even.px).map(|(d, e)| { let v = (0..3).map(|c| (d[c] - e[c]).abs()).fold(0.0, f32::max); [v; 3] }).collect() }.blur(sigma * 1.5);
+    let wrong = Img {
+        w,
+        h,
+        px: drift
+            .px
+            .iter()
+            .zip(&even.px)
+            .map(|(d, e)| {
+                let v = (0..3).map(|c| (d[c] - e[c]).abs()).fold(0.0, f32::max);
+                [v; 3]
+            })
+            .collect(),
+    }
+    .blur(sigma * 1.5);
     let px = (0..w * h)
         .map(|i| {
             let t = ((wrong.px[i][0] - 0.03) / 0.07).clamp(0.0, 1.0);
@@ -229,8 +248,17 @@ pub fn register(source: &Img, made: &Img, mask: &[f32]) -> Img {
         for _ in 0..4 {
             let s = Step::new(&src, &small, &known, &flow, sigma);
             let sum = |f: &dyn Fn(usize, usize) -> f32, i: usize| (0..3).map(|c| f(i, c)).sum::<f32>() * s.weight[i];
-            let tensor = Img { w, h, px: (0..w * h).map(|i| [sum(&|i, c| s.dx[i][c] * s.dx[i][c], i), sum(&|i, c| s.dx[i][c] * s.dy[i][c], i), sum(&|i, c| s.dy[i][c] * s.dy[i][c], i)]).collect() }.blur(reach);
-            let pull = Img { w, h, px: (0..w * h).map(|i| [sum(&|i, c| s.dx[i][c] * s.off[i][c], i), sum(&|i, c| s.dy[i][c] * s.off[i][c], i), 0.0]).collect() }.blur(reach);
+            let tensor = Img {
+                w,
+                h,
+                px: (0..w * h)
+                    .map(|i| [sum(&|i, c| s.dx[i][c] * s.dx[i][c], i), sum(&|i, c| s.dx[i][c] * s.dy[i][c], i), sum(&|i, c| s.dy[i][c] * s.dy[i][c], i)])
+                    .collect(),
+            }
+            .blur(reach);
+            let pull =
+                Img { w, h, px: (0..w * h).map(|i| [sum(&|i, c| s.dx[i][c] * s.off[i][c], i), sum(&|i, c| s.dy[i][c] * s.off[i][c], i), 0.0]).collect() }
+                    .blur(reach);
             let still = tensor.px.iter().map(|t| t[0] + t[2]).sum::<f32>() / (w * h) as f32 * 0.03 + 1e-9;
             let moves = tensor.px.iter().zip(&pull.px).map(|(t, p)| {
                 let (a, b, d) = (t[0] + still, t[1], t[2] + still);
@@ -246,12 +274,32 @@ pub fn register(source: &Img, made: &Img, mask: &[f32]) -> Img {
     }
     let field = Img { w, h, px: flow.iter().map(|f| [f[0], f[1], 0.0]).collect() };
     let (sx, sy) = (made.w as f32 / w as f32, made.h as f32 / h as f32);
+    // the movement eases out from the kept picture to the sides: past them there is nothing to show but the last line
+    let (mut left, mut top, mut right, mut bottom) = (made.w, made.h, 0, 0);
+    for i in (0..mask.len()).filter(|i| mask[*i] < 0.02) {
+        let (x, y) = (i % made.w, i / made.w);
+        (left, top, right, bottom) = (left.min(x), top.min(y), right.max(x), bottom.max(y));
+    }
+    let most = |d: usize, k: f32| flow.iter().map(|f| f[d].abs()).fold(0.0, f32::max) * k * 1.5;
+    let (mx, my) = (most(0, sx), most(1, sy));
+    let (ax, ay) = (
+        [(left as f32).max(mx), ((made.w - 1).saturating_sub(right) as f32).max(mx)],
+        [(top as f32).max(my), ((made.h - 1).saturating_sub(bottom) as f32).max(my)],
+    );
     let px = (0..made.w * made.h).map(|i| {
         let (x, y) = ((i % made.w) as f32, (i / made.w) as f32);
         let f = sample(&field, (x + 0.5) / sx - 0.5, (y + 0.5) / sy - 0.5);
-        sample(made, x + f[0] * sx, y + f[1] * sy)
+        sample(made, x + ease_out(f[0] * sx, x, made.w, ax), y + ease_out(f[1] * sy, y, made.h, ay))
     });
     Img { w: made.w, h: made.h, px: px.collect() }
+}
+
+/// The movement `f` at `x` of a line `n` long, less and less of it over the last `room` before the end it points past, so
+/// it never leaves the line. `room` (at the start, at the end) is at least 1.5 times the biggest movement.
+fn ease_out(f: f32, x: f32, n: usize, room: [f32; 2]) -> f32 {
+    let (left, room) = if f < 0.0 { (x, room[0]) } else { (n as f32 - 1.0 - x, room[1]) };
+    let t = (left / room.max(1e-3)).clamp(0.0, 1.0);
+    f * t * t * (3.0 - 2.0 * t)
 }
 
 /// One look at how `made`, moved by `flow`, still differs from `source`: the difference, its slopes, and how much each
@@ -285,7 +333,14 @@ impl Step {
         }
         let off: Vec<[f32; 3]> = a.iter().zip(&b).map(|(a, b)| std::array::from_fn(|c| a[c] - b[c])).collect();
         // a big difference is something redrawn: it says little about the movement
-        let weight = off.iter().zip(known).map(|(r, k)| { let v = r.iter().map(|v| v.abs()).fold(0.0, f32::max) / 0.08; k / (1.0 + v * v) }).collect();
+        let weight = off
+            .iter()
+            .zip(known)
+            .map(|(r, k)| {
+                let v = r.iter().map(|v| v.abs()).fold(0.0, f32::max) / 0.08;
+                k / (1.0 + v * v)
+            })
+            .collect();
         Step { off, dx, dy, weight }
     }
 }
@@ -365,8 +420,10 @@ fn align(base: &Img, low: &Img, made: &Img) -> Img {
     let smooth: Vec<(f32, f32)> = (0..bw * bh)
         .map(|i| {
             let (x, y) = (i % bw, i / bw);
-            let around: Vec<(f32, f32)> =
-                (y.saturating_sub(1)..(y + 2).min(bh)).flat_map(|yy| (x.saturating_sub(1)..(x + 2).min(bw)).map(move |xx| yy * bw + xx)).map(|j| field[j]).collect();
+            let around: Vec<(f32, f32)> = (y.saturating_sub(1)..(y + 2).min(bh))
+                .flat_map(|yy| (x.saturating_sub(1)..(x + 2).min(bw)).map(move |xx| yy * bw + xx))
+                .map(|j| field[j])
+                .collect();
             let middle = |mut v: Vec<f32>| {
                 v.sort_by(f32::total_cmp);
                 v[v.len() / 2]
@@ -382,7 +439,10 @@ fn align(base: &Img, low: &Img, made: &Img) -> Img {
             let (x1, y1) = ((x0 + 1).min(bw - 1), (y0 + 1).min(bh - 1));
             let (tx, ty) = ((fx - x0 as f32).min(1.0), (fy - y0 as f32).min(1.0));
             let mix = |f: fn(&(f32, f32)) -> f32| {
-                let (a, b) = (f(&smooth[y0 * bw + x0]) * (1.0 - tx) + f(&smooth[y0 * bw + x1]) * tx, f(&smooth[y1 * bw + x0]) * (1.0 - tx) + f(&smooth[y1 * bw + x1]) * tx);
+                let (a, b) = (
+                    f(&smooth[y0 * bw + x0]) * (1.0 - tx) + f(&smooth[y0 * bw + x1]) * tx,
+                    f(&smooth[y1 * bw + x0]) * (1.0 - tx) + f(&smooth[y1 * bw + x1]) * tx,
+                );
                 a * (1.0 - ty) + b * ty
             };
             px.push(sample(made, x as f32 + mix(|v| v.0), y as f32 + mix(|v| v.1)));
@@ -420,4 +480,19 @@ pub fn join(base: &Img, parts: &[(Tile, Img)]) -> Img {
     }
     let px = sum.iter().zip(&base.px).map(|(s, b)| if s[3] > 0.0 { [s[0] / s[3], s[1] / s[3], s[2] / s[3]] } else { *b }).collect();
     Img { w: base.w, h: base.h, px }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::ease_out;
+
+    #[test]
+    fn a_movement_never_leaves_the_picture_and_is_whole_further_in() {
+        for f in [-12.0f32, 12.0] {
+            let at: Vec<f32> = (0..200).map(|x| x as f32 + ease_out(f, x as f32, 200, [40.0, 18.0])).collect();
+            assert!(at.iter().all(|p| (0.0..=199.0).contains(p)), "{f}");
+            assert!(at.windows(2).all(|p| p[1] > p[0]), "{f}: no line is shown twice");
+            assert_eq!(at[100], 100.0 + f);
+        }
+    }
 }

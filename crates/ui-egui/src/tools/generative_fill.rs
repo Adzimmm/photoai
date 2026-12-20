@@ -227,8 +227,9 @@ pub fn controls(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     true
 }
 
-/// The Crop bar's Generative Expand controls, as [`controls`]: one button, which fills the new area at once. It is on
-/// while the frame reaches past the canvas; a prompt can follow in the variations row.
+/// The Crop bar's Generative Expand controls, as [`controls`]: one button, always on. With empty area in the
+/// frame (past the canvas, or around the picture on it) it fills that at once; without, it pulls the frame out first.
+/// A prompt can follow in the variations row.
 pub fn expand_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     // during a drag the bar keeps what it had, so it does not change width under the pointer
     let grows = if crate::crop_ui::dragging(app) { state().grows } else { grown_frame(app).is_some() };
@@ -237,43 +238,65 @@ pub fn expand_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
         draw_row(app, ui, row);
         return true;
     }
-    let tip = if grows { "Fill the new area with ChatGPT's image generation" } else { "Drag the crop frame past the edge of the image first" };
-    if sparkle_button(ui, tip, grows && is_rgb(app)) {
-        start(app, String::new(), Ask::Expand);
+    if sparkle_button(ui, "Fill the empty area in the crop frame with ChatGPT's image generation") {
+        match kept_area(app) {
+            Ok(Some(_)) => start(app, String::new(), Ask::Expand),
+            Ok(None) => {
+                state().room = app.session.active().map(|st| st.doc.id.0);
+                notify(app, ADJUST, false);
+                ui.ctx().request_repaint();
+            }
+            Err(e) => crate::notices::error(app, format!("Generative expand: {e}")),
+        }
     }
     model_menu(ui);
     count_menu(ui);
     false
 }
 
-fn is_rgb(app: &PhotocraftApp) -> bool {
-    app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Rgb)
-}
+/// The status after the frame was pulled out for the editor.
+const ADJUST: &str = "Drag the frame to the size you want, then click Generative expand again";
 
-fn sparkle_button(ui: &mut egui::Ui, tip: &'static str, enabled: bool) -> bool {
+fn sparkle_button(ui: &mut egui::Ui, tip: &'static str) -> bool {
     use craft::ui::contract::{Props as _, Show as _};
     let icon = craft::ui::primitives::IconSpec::svg(craft::behavior::IconId::new("sparkles"));
-    craft::ui::buttons::Button::new(tl!("Generative expand")).icon(icon).tooltip(tip).enabled(enabled).show(ui).clicked()
+    craft::ui::buttons::Button::new(tl!("Generative expand")).icon(icon).tooltip(tip).show(ui).clicked()
 }
 
-/// The Generative expand button of the other tools' bar: opens the Crop tool, zoomed out so its frame can be pulled.
-pub fn expand_button(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    if sparkle_button(ui, "Make the image bigger and fill the new area with ChatGPT's image generation", is_rgb(app)) {
-        state().room = app.session.active().map(|st| st.doc.id.0);
-        app.ui.tool = crate::state::Tool::Crop;
-        notify(app, "Drag the crop frame past the edge of the image, then click Generative expand", false);
-        ui.ctx().request_repaint();
-    }
+/// The Generative expand button of the other tools' bars. True when clicked: then call [`open_expand`].
+pub fn expand_button(ui: &mut egui::Ui) -> bool {
+    sparkle_button(ui, "Make the image bigger and fill the new area with ChatGPT's image generation")
 }
 
-/// After [`expand_button`]: zooms out until the canvas has half its size free around it in `area`.
+/// Opens the Crop tool with empty area in its frame ([`make_room`]), ready for a second click.
+pub fn open_expand(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    state().room = app.session.active().map(|st| st.doc.id.0);
+    app.ui.tool = crate::state::Tool::Crop;
+    notify(app, ADJUST, false);
+    ctx.request_repaint();
+}
+
+/// After [`open_expand`], or a click with nothing to fill: pulls the frame a quarter past the canvas on each side, unless
+/// the picture already has empty area around it, and zooms out until the frame shows in `area` with room to drag it.
 pub fn make_room(app: &mut PhotocraftApp, area: egui::Rect, pixels_per_point: f32) {
+    use craft::behavior::kurbo::Rect as DocRect;
+    // a placed picture's transform ends first, and the Crop tool needs a frame
+    if state().room.is_none() || app.ui.transform.is_some() || crate::transform_tool::committing(app).is_some() || crate::crop_ui::frame(app).is_none() {
+        return;
+    }
     let Some(doc) = state().room.take() else { return };
     let Some(canvas) = app.session.active().filter(|st| st.doc.id.0 == doc).map(|st| st.doc.bounds()) else { return };
+    let mut shown = canvas;
+    if !matches!(kept_area(app), Ok(Some(_))) {
+        let (x, y) = ((canvas.width() as i32 / 4).max(1), (canvas.height() as i32 / 4).max(1));
+        shown = Rect::new(canvas.x0 - x, canvas.y0 - y, canvas.x1 + x, canvas.y1 + y);
+        let frame = DocRect::new(shown.x0.into(), shown.y0.into(), shown.x1.into(), shown.y1.into());
+        app.canvas_tools.crop.tool.crop_to(craft::behavior::geometry::CropBox::new(frame, 0.0));
+    }
     if let Some(view) = app.session.active_index().and_then(|i| app.ui.views.get_mut(i)) {
-        let fit = (area.width() / canvas.width() as f32).min(area.height() / canvas.height() as f32) / 2.0 * pixels_per_point;
+        let fit = (area.width() / shown.width() as f32).min(area.height() / shown.height() as f32) * 0.7 * pixels_per_point;
         view.zoom = view.zoom.min(fit.max(0.01));
-        view.center = [(canvas.x0 + canvas.x1) as f32 / 2.0, (canvas.y0 + canvas.y1) as f32 / 2.0];
+        view.center = [(shown.x0 + shown.x1) as f32 / 2.0, (shown.y0 + shown.y1) as f32 / 2.0];
     }
 }
 
@@ -475,7 +498,7 @@ fn start(app: &mut PhotocraftApp, prompt: String, ask: Ask) {
     };
     let target = match target {
         Ok(t) => t,
-        Err(e) => return notify(app, format!("Generative fill: {e}"), true),
+        Err(e) => return crate::notices::error(app, format!("Generative fill: {e}")),
     };
     let mut s = state();
     if !again {
@@ -534,25 +557,71 @@ fn prepare(app: &PhotocraftApp) -> Result<Target, String> {
     Ok(Target { doc: doc.id.0, rect: r, selection: sel.clone(), above: st.active_layer, dir, expand: false })
 }
 
-/// The crop frame, when it is upright and reaches past the canvas with some of the picture still in it.
-fn grown_frame(app: &PhotocraftApp) -> Option<Rect> {
+/// The crop frame in whole pixels, when it is upright.
+fn upright_frame(app: &PhotocraftApp) -> Option<Rect> {
     let [a, b, c, _] = crate::crop_ui::frame(app)?.corners();
-    let canvas = app.session.active()?.doc.bounds();
     let f = Rect::new(a.x.min(c.x).round() as i32, a.y.min(c.y).round() as i32, a.x.max(c.x).round() as i32, a.y.max(c.y).round() as i32);
-    let grows = f.x0 < canvas.x0 || f.y0 < canvas.y0 || f.x1 > canvas.x1 || f.y1 > canvas.y1;
-    ((a.y - b.y).abs() < 0.01 && grows && !f.intersect(&canvas).is_empty()).then_some(f)
+    ((a.y - b.y).abs() < 0.01).then_some(f)
 }
 
-/// Applies the crop, then writes the request for its new area. The kept picture's edge is taken in by a few pixels, with
-/// a soft mask, so the new area runs into it without a line.
-fn prepare_expand(app: &mut PhotocraftApp) -> Result<Target, String> {
-    let frame = grown_frame(app).ok_or("pull the crop frame past the edge of the image first")?;
+/// The crop frame, when it reaches past the canvas with some of the picture still in it.
+fn grown_frame(app: &PhotocraftApp) -> Option<Rect> {
+    let f = upright_frame(app)?;
+    let canvas = app.session.active()?.doc.bounds();
+    let grows = f.x0 < canvas.x0 || f.y0 < canvas.y0 || f.x1 > canvas.x1 || f.y1 > canvas.y1;
+    (grows && !f.intersect(&canvas).is_empty()).then_some(f)
+}
+
+/// The part of the crop frame that holds the picture; none when that is all of it, so there is nothing to fill.
+fn kept_area(app: &PhotocraftApp) -> Result<Option<Rect>, String> {
     let st = app.session.active().ok_or("open an image first")?;
-    if st.doc.mode != photocraft_doc::ColorMode::Rgb {
+    let doc = &st.doc;
+    if doc.mode != photocraft_doc::ColorMode::Rgb {
         return Err("it works on RGB images (Image \u{203a} Mode \u{203a} RGB Color)".into());
     }
-    let kept = frame.intersect(&st.doc.bounds());
-    if !crate::crop_ui::apply(app) {
+    let frame = upright_frame(app).ok_or("the crop frame is rotated: reset it first")?;
+    let inside = frame.intersect(&doc.bounds());
+    if inside.is_empty() {
+        return Err("the crop frame is outside the image".into());
+    }
+    let layer = st.active_layer.filter(|id| super::place_action_bar::is_image_layer(st, *id)).and_then(|id| doc.layer(id));
+    let layer = layer.map(|l| super::place_action_bar::bounds(doc, l).intersect(&inside));
+    let kept = picture_area(&photocraft_compose::render(doc, inside).px, inside, layer).ok_or("there is no picture in the crop frame")?;
+    let empty = [kept.x0 - frame.x0, kept.y0 - frame.y0, frame.x1 - kept.x1, frame.y1 - kept.y1];
+    Ok(empty.iter().any(|side| *side > 2).then_some(kept))
+}
+
+/// Where the picture is in `px`, the composite over `r`: without the transparent sides, and only `layer` (the active
+/// image's area) when all around it is one flat colour, as for a photo placed on a blank canvas.
+fn picture_area(px: &[[f32; 4]], r: Rect, layer: Option<Rect>) -> Option<Rect> {
+    let w = r.width() as usize;
+    let mut kept: Option<Rect> = None;
+    for (row, y) in px.chunks(w.max(1)).zip(r.y0..) {
+        let solid = |p: &[f32; 4]| p[3] >= 0.5;
+        let (Some(a), Some(b)) = (row.iter().position(solid), row.iter().rposition(solid)) else { continue };
+        let (x0, x1) = (r.x0 + a as i32, r.x0 + b as i32 + 1);
+        kept = Some(kept.map_or(Rect::new(x0, y, x1, y + 1), |k| Rect::new(k.x0.min(x0), k.y0, k.x1.max(x1), y + 1)));
+    }
+    let kept = kept?;
+    let Some(layer) = layer.map(|l| l.intersect(&kept)).filter(|l| !l.is_empty() && *l != kept) else { return Some(kept) };
+    let mut around = px.iter().enumerate().filter_map(|(i, p)| {
+        let (x, y) = (r.x0 + (i % w) as i32, r.y0 + (i / w) as i32);
+        // a pixel of slack: the picture's edge is blended into what is behind it
+        let near = x >= layer.x0 - 1 && x <= layer.x1 && y >= layer.y0 - 1 && y <= layer.y1;
+        (!near).then_some(p)
+    });
+    let Some(first) = around.next() else { return Some(kept) };
+    let flat = around.all(|p| p.iter().zip(first).all(|(a, b)| (a - b).abs() < 0.01));
+    Some(if flat { layer } else { kept })
+}
+
+/// Applies the crop, then writes the request for its empty area. The kept picture's edge is taken in by a few pixels, with
+/// a soft mask, so the new area runs into it without a line.
+fn prepare_expand(app: &mut PhotocraftApp) -> Result<Target, String> {
+    let kept = kept_area(app)?.ok_or("pull the crop frame past the edge of the image first")?;
+    let frame = upright_frame(app).ok_or("the crop frame is rotated: reset it first")?;
+    // a frame on the whole canvas crops nothing
+    if app.session.active().is_some_and(|st| st.doc.bounds() != frame) && !crate::crop_ui::apply(app) {
         return Err("the crop could not be applied".into());
     }
     if app.session.active().is_some_and(|st| st.doc.selection.is_some()) {
@@ -1079,5 +1148,23 @@ mod tests {
         let text = r#"{"claude":[{"id":"opus"}],"chatgpt":[{"id":"gpt-6.2-sol","label":"GPT-6.2-Sol"},{"id":"--yolo"},{"id":"gpt-b"}]}"#;
         assert_eq!(parse_models(text), [("gpt-6.2-sol".into(), "GPT-6.2-Sol".into()), ("gpt-b".into(), "gpt-b".into())]);
         assert!(parse_models("").is_empty());
+    }
+
+    #[test]
+    fn the_empty_area_is_found_around_a_placed_picture() {
+        let r = Rect::new(10, 20, 50, 40);
+        let photo = Rect::new(20, 24, 40, 36);
+        let over = |back: [f32; 4]| -> Vec<[f32; 4]> {
+            let at = |i: i32| (r.x0 + i % 40, r.y0 + i / 40);
+            (0..800).map(|i| at(i)).map(|(x, y)| if x >= 20 && x < 40 && y >= 24 && y < 36 { [x as f32 / 50.0, 0.3, 0.2, 1.0] } else { back }).collect()
+        };
+        assert_eq!(picture_area(&over([0.0; 4]), r, None), Some(photo), "transparent around it");
+        let white = over([1.0; 4]);
+        assert_eq!(picture_area(&white, r, Some(photo)), Some(photo), "a photo on a white canvas");
+        assert_eq!(picture_area(&white, r, None), Some(r), "white that may be the picture's own stays");
+        let mut busy = white;
+        busy[3] = [0.0, 0.0, 0.0, 1.0];
+        assert_eq!(picture_area(&busy, r, Some(photo)), Some(r), "something else is there");
+        assert_eq!(picture_area(&vec![[0.0; 4]; 800], r, Some(photo)), None, "empty");
     }
 }
