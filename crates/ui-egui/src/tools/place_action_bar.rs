@@ -200,7 +200,7 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         // AdzimKraf: Generative Expand, and Upscale to HD, 2K or 4K (ChatGPT)
         #[cfg(not(target_arch = "wasm32"))]
         {
-            crate::tools::generative_fill::expand_menu(app, ui);
+            crate::tools::generative_fill::expand_button(app, ui);
             crate::tools::upscale::menu(app, ui);
         }
 

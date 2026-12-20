@@ -2,7 +2,7 @@
 //! under the crop frame, as in the reference application. Left to right:
 //!
 //! 1. the grip (the bar's);
-//! 2. Generative Expand, while the frame reaches past the canvas (AdzimKraf, `generative_fill`);
+//! 2. Generative Expand, on while the frame reaches past the canvas (AdzimKraf, `generative_fill`);
 //! 3. the preset list: the options bar's own (`crop_ui::bar::preset_list`), so the two stay in sync;
 //! 4. Straighten: the options bar's Straighten button;
 //! 5. the ⋯ menu (the bar's);
@@ -46,14 +46,14 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
         return false;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    crate::tools::generative_fill::grow_frame(app, area, ui.ctx().pixels_per_point());
+    crate::tools::generative_fill::make_room(app, area, ui.ctx().pixels_per_point());
     let Some(frame) = app.canvas_tools.crop.tool.frame() else { return false };
     let corners = shown_corners(app, ui, frame);
     enter_context(app);
     // The body borrows `app`, so the place lives in a local while the bar is shown.
     let mut place = app.ui.panels.task_bar;
     let output = TaskBar::new(label(tl!("Contextual Task Bar")), &corners, Bind::bound(&mut place)).show(ui, area, |ui, cx| {
-        // AdzimKraf: Generative Expand (ChatGPT); its prompt, progress or variations row takes the whole bar
+        // AdzimKraf: Generative Expand (ChatGPT); its progress or variations row takes the whole bar
         #[cfg(not(target_arch = "wasm32"))]
         if crate::tools::generative_fill::expand_controls(app, ui) {
             cx.more_menu(ui);
