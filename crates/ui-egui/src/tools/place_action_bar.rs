@@ -153,7 +153,7 @@ pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
 fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, ctx: &egui::Context) {
     // AdzimKraf: Generative Fill (ChatGPT) with a selection; its prompt or progress row takes the whole bar
     #[cfg(not(target_arch = "wasm32"))]
-    if crate::tools::generative_fill::controls(app, ui) {
+    if crate::tools::upscale::progress(app, ui) || crate::tools::generative_fill::controls(app, ui) {
         cx.more_menu(ui);
         return;
     }
@@ -196,6 +196,10 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
                 crate::notices::error(app, e);
             }
         }
+
+        // AdzimKraf: Upscale to HD, 2K or 4K (ChatGPT)
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::tools::upscale::menu(app, ui);
 
         // 2. Select Subject icon
         if IconButton::new(IconId::new("quick_selection")).label(tl!("Select Subject")).tooltip(tl!("Select Subject")).enabled(can_cutout).show(ui).clicked() {

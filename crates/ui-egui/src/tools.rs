@@ -33,6 +33,8 @@ pub mod perspective_ui;
 pub mod place_action_bar;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod generative_fill;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod upscale;
 pub mod puppet_ui;
 pub mod retouch_ui;
 pub mod selection_brush_preview;

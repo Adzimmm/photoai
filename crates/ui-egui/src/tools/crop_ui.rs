@@ -297,7 +297,6 @@ pub(crate) fn is_default_frame(app: &PhotocraftApp) -> bool {
     app.canvas_tools.crop.tool.session().is_default()
 }
 
-#[cfg(test)]
 /// A drag of the frame or a Straighten line runs.
 pub(crate) fn dragging(app: &PhotocraftApp) -> bool {
     app.ui.tool == Tool::Crop && (app.canvas_tools.crop.tool.dragging() || app.canvas_tools.crop.tool.session().straighten().on())

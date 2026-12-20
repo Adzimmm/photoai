@@ -360,7 +360,10 @@ impl eframe::App for PhotocraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         crate::adzim_panel::show(ui.ctx(), "FotoKraf"); // the internal name (data folder); the panel shows "PhotoAI"
         #[cfg(not(target_arch = "wasm32"))]
-        crate::tools::generative_fill::poll(self, ui.ctx());
+        {
+            crate::tools::generative_fill::poll(self, ui.ctx());
+            crate::tools::upscale::poll(self, ui.ctx());
+        }
     }
 }
 

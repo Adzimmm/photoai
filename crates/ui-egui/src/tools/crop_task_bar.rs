@@ -2,8 +2,7 @@
 //! under the crop frame, as in the reference application. Left to right:
 //!
 //! 1. the grip (the bar's);
-//! 2. *Generative Expand goes here* once generative fill comes through the shared AI layer (#41,
-//!    #1199); until then it is left out, not shown disabled;
+//! 2. Generative Expand, while the frame reaches past the canvas (AdzimKraf, `generative_fill`);
 //! 3. the preset list: the options bar's own (`crop_ui::bar::preset_list`), so the two stay in sync;
 //! 4. Straighten: the options bar's Straighten button;
 //! 5. the ⋯ menu (the bar's);
@@ -52,7 +51,12 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     // The body borrows `app`, so the place lives in a local while the bar is shown.
     let mut place = app.ui.panels.task_bar;
     let output = TaskBar::new(label(tl!("Contextual Task Bar")), &corners, Bind::bound(&mut place)).show(ui, area, |ui, cx| {
-        // Generative Expand (#41) goes here, before the preset list.
+        // AdzimKraf: Generative Expand (ChatGPT); its prompt, progress or variations row takes the whole bar
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::tools::generative_fill::expand_controls(app, ui) {
+            cx.more_menu(ui);
+            return;
+        }
         crop_ui::bar::preset_list(app, ui);
         let armed = app.canvas_tools.crop.tool.straighten_armed();
         let straighten =
