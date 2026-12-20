@@ -129,6 +129,7 @@ pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
         i if crate::links::url_for(i).is_some() => true,
         // Interface brightness works with or without a document, as in Photoshop.
         "view.darkenInterface" | "view.lightenInterface" => true,
+        "edit.generativeFill" => app.session.active().is_some(),
         // Appearance and Language rows: the theme and the language change with or without a document.
         THEME_COMMAND | LANGUAGE_COMMAND => true,
         "file.save" | "file.saveAs" | "file.export.exportAs" | "file.export.quickExportAsPng" | "file.export.shareJpg" => {

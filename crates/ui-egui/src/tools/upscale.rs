@@ -81,7 +81,7 @@ pub fn menu(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(&(name, side)) = picked.and_then(|p| SIZES.iter().find(|s| s.0 == p))
         && let Err(e) = start(app, name, side)
     {
-        notify(app, format!("Upscale: {e}"), true);
+        crate::notices::error(app, format!("Upscale: {e}"));
     }
 }
 
@@ -108,6 +108,9 @@ pub fn progress(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
 fn start(app: &mut PhotocraftApp, size: &'static str, side: usize) -> Result<(), String> {
     if job().is_some() {
         return Err("one is already running".into());
+    }
+    if !super::generative_fill::signed_in(app) {
+        return Ok(()); // it has said so
     }
     let st = app.session.active().ok_or("open an image first")?;
     let doc = &st.doc;
@@ -244,7 +247,7 @@ pub fn poll(app: &mut PhotocraftApp, ctx: &egui::Context) {
         Ok(Done { missing, why, .. }) => {
             notify(app, format!("Upscale: {missing} of {} tiles stayed soft: {}", j.tiles, why.unwrap_or_default()), true);
         }
-        Err(e) => notify(app, format!("Upscale: {e}"), true),
+        Err(e) => crate::notices::error(app, format!("Upscale: {e}")),
     }
     ctx.request_repaint();
 }

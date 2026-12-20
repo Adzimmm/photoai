@@ -132,6 +132,8 @@ struct Panel {
     login_detail: String,
     login_url: String,
     login_mtime: Option<SystemTime>,
+    /// ChatGPT was just signed in to; taken by [`chatgpt_signed_in`].
+    signed_in: bool,
     /// Each brain's plan usage (the header's ring), from the brain's `usage.json`; the details card is open; Refresh
     /// was pressed (until the brain writes the usage again).
     usage: BTreeMap<String, Usage>,
@@ -429,6 +431,7 @@ impl Panel {
             login_detail: String::new(),
             login_url: String::new(),
             login_mtime: None,
+            signed_in: false,
             usage: BTreeMap::new(),
             usage_mtime: None,
             usage_open: false,
@@ -554,6 +557,7 @@ impl Panel {
         if lm != self.login_mtime {
             self.login_mtime = lm;
             let v = read_json(&lf).unwrap_or(Value::Null);
+            let before = self.login_of("chatgpt").to_string();
             for b in login_brains() {
                 let e = &v[*b];
                 if e.is_object() {
@@ -561,6 +565,7 @@ impl Panel {
                     self.logins.insert((*b).to_string(), (s("state"), s("detail"), s("url")));
                 }
             }
+            self.signed_in |= !matches!(before.as_str(), "" | "in") && self.login_of("chatgpt") == "in";
             self.pick_login();
         }
         // each brain's plan usage, as the brain last wrote it
@@ -1700,6 +1705,24 @@ fn window(ctx: &egui::Context, p: &mut Panel) {
 /// (the panel is drawn after the app's interface, so the key stage can take its keys for the canvas's tools).
 pub fn typing() -> bool {
     PANEL.lock().ok().and_then(|g| g.as_ref().map(|p| p.open && p.input_focused)).unwrap_or(false)
+}
+
+/// Whether ChatGPT was signed in to since this was last asked.
+pub fn chatgpt_signed_in() -> bool {
+    PANEL.lock().ok().and_then(|mut g| g.as_mut().map(|p| std::mem::take(&mut p.signed_in))).unwrap_or(false)
+}
+
+/// Opens the panel where `brain`, found signed out on this computer, is signed in to: its login screen when it is the one
+/// in use, else the menu that lists both.
+pub fn ask_sign_in(brain: &str) {
+    let Ok(mut guard) = PANEL.lock() else { return };
+    let Some(p) = guard.as_mut() else { return };
+    p.open = true;
+    if p.login_of(brain) != "waiting" {
+        p.logins.insert(brain.to_string(), ("out".into(), String::new(), String::new()));
+        p.pick_login();
+    }
+    p.menu_open = !p.needs_login();
 }
 
 /// Draws the robot button and, when open, the panel. Call once per frame, after the app's own interface.

@@ -70,6 +70,8 @@ pub fn restore(app: &mut PhotocraftApp) {
     // with no document. A workspace switch keeps it as the workspace saved it.
     crate::panel_docking::load_at_launch(app, &saved);
     apply_panels(app, &saved);
+    // AdzimKraf: the bar holds the Generative buttons, so hiding it lasts until the app quits
+    app.ui.panels.context_task_bar = true;
 }
 
 /// Applies a saved layout (a workspace or `panelLayout`): its workspace, and its chrome flags when they read.

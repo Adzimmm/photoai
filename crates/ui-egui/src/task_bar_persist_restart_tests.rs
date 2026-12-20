@@ -1,5 +1,5 @@
-//! #19762: hiding and pinning the contextual task bar survive a restart, as the rest of the remembered layout does,
-//! and only while Remember Workspace Changes is on.
+//! #19762: pinning the contextual task bar survives a restart, as the rest of the remembered layout does, and only
+//! while Remember Workspace Changes is on. AdzimKraf: a hidden bar shows again, as it holds the Generative buttons.
 
 use photocraft_engine::prefs::SavedPrefsExt;
 use serde_json::json;
@@ -42,11 +42,11 @@ fn pinned_at(at: [f32; 2]) -> TaskBarPlace {
 }
 
 #[test]
-fn a_hidden_bar_stays_hidden_after_a_restart() {
+fn a_hidden_bar_shows_again_after_a_restart() {
     let mut a = app(true);
     hide_bar(&mut a);
     let b = restart(a);
-    assert!(!b.ui.panels.context_task_bar, "the bar is still hidden");
+    assert!(b.ui.panels.context_task_bar, "the bar shows");
 }
 
 #[test]
@@ -62,14 +62,11 @@ fn a_pinned_bar_keeps_its_place_and_a_reset_one_is_automatic_after_a_restart() {
 }
 
 #[test]
-fn hidden_and_pinned_together_survive_and_showing_returns_to_the_pin() {
+fn a_hidden_pinned_bar_shows_at_its_pin_after_a_restart() {
     let mut a = app(true);
     a.ui.panels.task_bar = pinned_at([60.0, 40.0]);
     hide_bar(&mut a);
-    let mut b = restart(a);
-    assert!(!b.ui.panels.context_task_bar);
-    let ctx = b.ctx().clone();
-    crate::menus::invoke(&mut b, &ctx, "window.panel.contextualTaskBar", json!({"on": true})).unwrap();
+    let b = restart(a);
     assert!(b.ui.panels.context_task_bar);
     assert_eq!(b.ui.panels.task_bar, pinned_at([60.0, 40.0]), "shown again at the pinned place");
 }
@@ -107,8 +104,9 @@ fn quitting_with_no_layout_remembered_and_an_untouched_bar_remembers_nothing() {
     crate::tool_memory::save_on_exit(&mut a).unwrap();
     assert_eq!(a.session.prefs().panel_layout, before, "nothing about the layout is remembered");
 
-    // A hidden bar is remembered all the same.
+    // A hidden bar is saved all the same, and shows again at the next launch.
     hide_bar(&mut a);
     let b = restart(a);
-    assert!(!b.ui.panels.context_task_bar, "the hidden bar is remembered");
+    assert_eq!(b.session.prefs().panel_layout["panels"]["context_task_bar"], json!(false));
+    assert!(b.ui.panels.context_task_bar);
 }

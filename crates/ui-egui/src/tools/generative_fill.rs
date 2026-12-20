@@ -204,6 +204,40 @@ enum Row {
     Variations(usize, usize, usize),
 }
 
+/// Edit \u{203a} Generative Fill: brings the task bar back if it was hidden, ready for the prompt. Without a selection the
+/// prompt opens as soon as one is made.
+pub fn open_fill(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> {
+    use crate::state::Tool;
+    if app.session.active().is_none() {
+        return Err("open an image first".into());
+    }
+    app.ui.panels.context_task_bar = true;
+    if app.ui.transform.is_some() {
+        crate::transform_tool::commit(app);
+    }
+    if app.ui.tool == Tool::Crop || app.ui.tool.is_type() {
+        app.ui.tool = Tool::Move;
+    }
+    let one_picture = app
+        .session
+        .active()
+        .is_some_and(|st| st.selected_layers().len() == 1 && st.active_layer.is_some_and(|id| super::place_action_bar::is_image_layer(st, id)));
+    if !one_picture {
+        return Err("click one picture layer in the Layers panel first".into());
+    }
+    let mut s = state();
+    s.editing = true;
+    s.focus = true;
+    s.prompt.clear();
+    drop(s);
+    if !has_selection(app) {
+        app.ui.tool = Tool::RectMarquee;
+        notify(app, "Drag over the area to change, then type what you want there", false);
+    }
+    ctx.request_repaint();
+    Ok(())
+}
+
 /// What the bar shows for the generation in progress or just made on the active document, if anything.
 fn current_row(app: &PhotocraftApp) -> Option<Row> {
     let st = app.session.active()?;
@@ -496,6 +530,10 @@ pub(super) fn notify(app: &mut PhotocraftApp, msg: impl Into<String>, error: boo
 /// with [`Ask::Again`] the variations go to the layer already made, with the same area.
 fn start(app: &mut PhotocraftApp, prompt: String, ask: Ask) {
     let again = ask == Ask::Again;
+    // before anything changes: an expand crops the image first
+    if !signed_in(app) {
+        return;
+    }
     let target = match ask {
         Ask::Fill => prepare(app),
         Ask::Expand => prepare_expand(app),
@@ -549,6 +587,25 @@ fn start(app: &mut PhotocraftApp, prompt: String, ask: Ask) {
     s.typing = false;
     drop(s);
     notify(app, format!("Generative fill: ChatGPT is making {made_now} {}", if made_now == 1 { "picture" } else { "variations" }), false);
+}
+
+/// Whether ChatGPT is signed in on this computer, asked of Codex itself (about 10 ms). If not, it says so and opens the
+/// Agent panel, where the sign-in is.
+pub(super) fn signed_in(app: &mut PhotocraftApp) -> bool {
+    let out = codex_command().args(["login", "status"]).stdin(std::process::Stdio::null()).output();
+    let message = match out {
+        Ok(out) if !signed_out(out.status.success(), &[&out.stdout[..], &out.stderr[..]].concat()) => return true,
+        Ok(_) => "Sign in to ChatGPT first: use Log in in the Agent panel, then try again",
+        Err(_) => "Codex, which makes the pictures with ChatGPT, was not found on this computer",
+    };
+    crate::adzim_panel::ask_sign_in("chatgpt");
+    crate::notices::error(app, message.to_string());
+    false
+}
+
+/// Codex's own answer; any other failure is left for the run to report.
+fn signed_out(ok: bool, said: &[u8]) -> bool {
+    !ok && String::from_utf8_lossy(said).to_lowercase().contains("not logged in")
 }
 
 /// Writes `source.png` (the composite around the selection) and `mask.png` (white where the selection is) to a new
@@ -1016,13 +1073,13 @@ pub fn poll(app: &mut PhotocraftApp, ctx: &egui::Context) {
             }
             Err(e) => {
                 finish(&mut state());
-                return notify(app, format!("Generative fill: {e}"), true);
+                return crate::notices::error(app, format!("Generative fill: {e}"));
             }
         }
     }
     if was_running && !running {
         match error {
-            Some(e) if nothing => notify(app, format!("Generative fill: {e}"), true),
+            Some(e) if nothing => crate::notices::error(app, format!("Generative fill: {e}")),
             _ => notify(app, format!("Generative fill: done in {secs}s"), false),
         }
         ctx.request_repaint();
@@ -1235,5 +1292,24 @@ mod tests {
         assert!(place_layer(&mut app, &t, "", &t.dir.join("a.png")).unwrap_err().contains("changed size"));
         assert_eq!(app.session.active().unwrap().doc.walk().len(), before);
         let _ = std::fs::remove_dir_all(&t.dir);
+    }
+
+    #[test]
+    fn the_menu_brings_a_hidden_bar_back_and_signed_out_is_told_apart() {
+        assert!(signed_out(false, b"Not logged in\n"));
+        assert!(!signed_out(true, b"Logged in using ChatGPT\n"));
+        assert!(!signed_out(false, b"error: network"));
+
+        let ctx = egui::Context::default();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        assert!(open_fill(&mut app, &ctx).is_err());
+        app.session.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+        app.sync_views();
+        app.ui.panels.context_task_bar = false;
+        app.ui.tool = crate::state::Tool::Crop;
+        assert!(crate::menus::is_enabled(&app, "edit.generativeFill"));
+        crate::menus::invoke(&mut app, &ctx, "edit.generativeFill", json!({})).unwrap();
+        assert!(super::super::place_action_bar::eligible(&app), "the bar shows");
+        assert_eq!(app.ui.tool, crate::state::Tool::RectMarquee, "ready to select");
     }
 }
