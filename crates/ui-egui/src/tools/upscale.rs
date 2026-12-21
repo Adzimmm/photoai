@@ -96,7 +96,7 @@ pub fn progress(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
         ui.add(egui::Spinner::new().size(14.0));
         let text = egui::RichText::new(format!("Upscaling to {size}\u{2026}  {done}/{tiles}  {secs}s")).size(12.5);
         ui.add_sized(egui::vec2(190.0, 28.0), egui::Label::new(text).wrap_mode(egui::TextWrapMode::Truncate));
-        cancel = ui.button("Cancel").clicked();
+        cancel = crate::tools::generative_fill::loose(ui.button("Cancel")).clicked();
     });
     if cancel && let Some(j) = job().take() {
         j.processes.iter().for_each(|p| p.lock().unwrap_or_else(|e| e.into_inner()).stop());

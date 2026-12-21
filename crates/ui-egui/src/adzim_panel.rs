@@ -1687,7 +1687,7 @@ fn window(ctx: &egui::Context, p: &mut Panel) {
     // above the robot button
     let screen = ctx.content_rect();
     let size = vec2(380.0_f32.min(screen.width() - 32.0), 580.0_f32.min(screen.height() - 120.0).max(300.0));
-    egui::Window::new("Agent")
+    let shown = egui::Window::new("Agent")
         .id(egui::Id::unique("adzim_panel"))
         .title_bar(false)
         .frame(frame)
@@ -1701,10 +1701,26 @@ fn window(ctx: &egui::Context, p: &mut Panel) {
         .show(ctx, |ui| {
             close = contents(ui, p, &t);
         });
+    // Only the chat box keeps the keyboard here: a button, chip or menu in the panel that took focus when clicked would
+    // otherwise leave the app's shortcuts (Undo among them) held back until the editor clicked the canvas.
+    if let Some(area) = shown.map(|w| w.response.rect) {
+        release_focus(ctx, area);
+    }
     if close {
         p.open = false;
         p.menu_open = false;
         p.input_focused = false;
+    }
+}
+
+/// Gives up keyboard focus held by a widget inside `area` that is not a text field.
+pub fn release_focus(ctx: &egui::Context, area: egui::Rect) {
+    let Some(id) = ctx.memory(|m| m.focused()) else { return };
+    if egui::TextEdit::load_state(ctx, id).is_some() {
+        return;
+    }
+    if ctx.read_response(id).is_some_and(|r| area.contains(r.rect.center())) {
+        ctx.memory_mut(|m| m.surrender_focus(id));
     }
 }
 
@@ -1777,6 +1793,10 @@ pub fn show(ctx: &egui::Context, app: &'static str) {
             robot(ui.painter(), rect.center(), 16.0, fill);
             if busy {
                 ui.painter().circle_filled(rect.right_top() + vec2(-4.0, 4.0), 4.5, Color32::from_rgb(0xff, 0xb0, 0x20));
+            }
+            if resp.has_focus() {
+                // a clicked egui button keeps keyboard focus, and a focused widget makes the app hold back every shortcut (Cmd+Z too)
+                resp.surrender_focus();
             }
             if resp.on_hover_text(format!("Agent ({SHORTCUT})")).clicked() {
                 p.open = !p.open;

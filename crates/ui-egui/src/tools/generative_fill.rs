@@ -256,7 +256,7 @@ pub fn controls(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let selected = has_selection(app);
     let row = current_row(app).unwrap_or_else(|| if state().editing && selected { Row::Prompt } else { Row::Idle });
     if let Row::Idle = row {
-        if selected && ui.button("\u{2728} Generative fill").on_hover_text("Fill the selection with ChatGPT's image generation").clicked() {
+        if selected && loose(ui.button("\u{2728} Generative fill")).on_hover_text("Fill the selection with ChatGPT's image generation").clicked() {
             let mut s = state();
             s.editing = true;
             s.focus = true;
@@ -360,7 +360,7 @@ fn draw_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, row: Row) {
                 ui.add(egui::Spinner::new().size(14.0));
                 let text = egui::RichText::new(format!("Generating\u{2026}  {secs}s")).size(12.5);
                 ui.add_sized(egui::vec2(150.0, ROW_H), egui::Label::new(text).wrap_mode(egui::TextWrapMode::Truncate));
-                if ui.button("Cancel").clicked() {
+                if loose(ui.button("Cancel")).clicked() {
                     cancel();
                 }
             });
@@ -430,6 +430,15 @@ fn pick_menu(ui: &mut egui::Ui, title: &'static str, shown: String, tip: &'stati
     craft::ui::menu::Menu::new(title).opened_by(&button, Trigger::Click).pick(ui, &entries).picked
 }
 
+/// `r`, a plain egui button, without the keyboard focus a click gives it: a focused widget makes the app hold back every
+/// shortcut (Cmd+Z too) until the editor clicks the canvas.
+pub(crate) fn loose(r: egui::Response) -> egui::Response {
+    if r.has_focus() {
+        r.surrender_focus();
+    }
+    r
+}
+
 /// The prompt, Generate and close.
 fn prompt_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, ask: Ask) {
     let again = ask == Ask::Again;
@@ -464,7 +473,7 @@ fn prompt_row(app: &mut PhotocraftApp, ui: &mut egui::Ui, ask: Ask) {
         let accent = ui.visuals().selection.bg_fill;
         let button =
             egui::Button::new(egui::RichText::new("Generate").color(egui::Color32::WHITE)).fill(accent).corner_radius(12.0).min_size(egui::vec2(78.0, 24.0));
-        generate = (ui.add_enabled(!busy, button).clicked() || enter) && !busy;
+        generate = (loose(ui.add_enabled(!busy, button)).clicked() || enter) && !busy;
         close = icon_button(ui, "close", if again { "Done" } else { "Close" }, true) || escape;
     });
     let mut s = state();

@@ -60,17 +60,32 @@ pub fn post(app: &mut PhotocraftApp, title: impl Into<String>, lines: Vec<String
 pub(crate) struct Live {
     posted: Vec<(u64, String, ToastId)>,
     removals: Vec<ToastId>,
+    /// Errors (`Tone::Bad`) on screen as PhotoAI's own bright red banners, oldest first.
+    red: Vec<Red>,
+}
+
+/// An error notice shown as a red banner: the app id, its untranslated title, what it says and when it goes.
+#[derive(Clone, Debug)]
+struct Red {
+    id: u64,
+    key: String,
+    title: String,
+    lines: Vec<String>,
+    /// Seconds the banner stays while not hovered; `None` stays until closed.
+    left: Option<f32>,
 }
 
 /// Drop notice `id`, whether it still waits in the outbox or is already a toast.
 pub fn remove(app: &mut PhotocraftApp, id: u64) {
     app.ui.notices.retain(|notice| notice.id != id);
+    app.notices_live.red.retain(|red| red.id != id);
     take_posted(app, |posted_id, _| posted_id == id);
 }
 
 /// Drop every notice with this untranslated `title`.
 pub fn remove_titled(app: &mut PhotocraftApp, title: &str) {
     app.ui.notices.retain(|notice| notice.title != title);
+    app.notices_live.red.retain(|red| red.key != title);
     take_posted(app, |_, posted_title| posted_title == title);
 }
 
@@ -84,7 +99,9 @@ fn take_posted(app: &mut PhotocraftApp, matches: impl Fn(u64, &str) -> bool) {
 
 /// Whether a notice with this untranslated `title` is waiting or on screen.
 pub fn shown_titled(app: &PhotocraftApp, title: &str) -> bool {
-    app.ui.notices.iter().any(|notice| notice.title == title) || app.notices_live.posted.iter().any(|(_, posted, _)| posted == title)
+    app.ui.notices.iter().any(|notice| notice.title == title)
+        || app.notices_live.posted.iter().any(|(_, posted, _)| posted == title)
+        || app.notices_live.red.iter().any(|red| red.key == title)
 }
 
 /// What a test sees after full UI passes: the notices still in the outbox, then the window's toast
@@ -98,7 +115,8 @@ pub(crate) fn shown(app: &PhotocraftApp, ctx: &egui::Context) -> Vec<(String, Ve
         let title = toast.title.as_ref().unwrap_or(&toast.message).as_str().to_owned();
         (title, toast.lines.iter().map(|line| line.as_str().to_owned()).collect(), toast.tone)
     });
-    waiting.chain(cards).collect()
+    let red = app.notices_live.red.iter().map(|r| (r.title.clone(), r.lines.clone(), Tone::Bad));
+    waiting.chain(red).chain(cards).collect()
 }
 
 /// A paste found no clipboard to read (#5031). In a Flatpak on Wayland the sandbox hides the
@@ -222,6 +240,15 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let center = NoticeCenter::new().timeout(seconds);
     let silenced: Vec<String> = app.session.prefs().dialogs.iter().filter(|(_, value)| value.as_bool() == Some(true)).map(|(key, _)| key.clone()).collect();
     for notice in std::mem::take(&mut app.ui.notices) {
+        if notice.tone == Tone::Bad {
+            if notice.dismiss_pref.as_ref().is_some_and(|key| silenced.contains(key)) {
+                continue;
+            }
+            let left = (!notice.sticky && auto_hide).then_some(seconds);
+            let (title, lines) = (notice.text(&notice.title), notice.lines.iter().map(|line| notice.text(line)).collect());
+            app.notices_live.red.push(Red { id: notice.id, key: notice.title, title, lines, left });
+            continue;
+        }
         let mut posted =
             PostedNotice::new(notice.text(&notice.title)).lines(notice.lines.iter().map(|line| notice.text(line)).collect::<Vec<_>>()).tone(notice.tone);
         if let Some(key) = &notice.dismiss_pref {
@@ -237,6 +264,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     for toast in std::mem::take(&mut app.notices_live.removals) {
         center.remove(&ctx, toast);
     }
+    red_banners(app, &ctx);
     for end in center.show(ui).ends {
         match end {
             NoticeEnd::Closed(toast) | NoticeEnd::Expired(toast) | NoticeEnd::Dropped(toast) => forget(app, toast),
@@ -248,6 +276,76 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
             _ => {}
         }
+    }
+}
+
+/// The bright red error banners, stacked at the top of the window; each closes with its × or, with auto-hide on, after
+/// the notification time (held while the pointer rests on it).
+fn red_banners(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    use egui::{Align2, Color32, CornerRadius, FontId, Sense, Stroke, vec2};
+    if app.notices_live.red.is_empty() {
+        return;
+    }
+    const RED: Color32 = Color32::from_rgb(0xE5, 0x1A, 0x24);
+    const RED_HOVER: Color32 = Color32::from_rgb(0xF2, 0x2B, 0x35);
+    let screen = ctx.content_rect();
+    let width = 560.0_f32.min(screen.width() - 32.0);
+    let dt = ctx.input(|i| i.stable_dt).min(0.1);
+    let mut y = screen.top() + 104.0;
+    let mut gone = Vec::new();
+    for red in &mut app.notices_live.red {
+        let mut closed = false;
+        let area = egui::Area::new(egui::Id::new(("photoai-red-banner", red.id)))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(egui::pos2(screen.center().x - width / 2.0, y))
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(RED)
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(0xFF, 0x6B, 0x70)))
+                    .corner_radius(CornerRadius::same(10))
+                    .shadow(egui::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(110) })
+                    .inner_margin(egui::Margin::symmetric(14, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(width - 28.0);
+                        ui.horizontal(|ui| {
+                            let (dot, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 10.0, Color32::WHITE);
+                            ui.painter().text(dot.center(), Align2::CENTER_CENTER, "!", FontId::proportional(14.0), RED);
+                            ui.add_space(6.0);
+                            ui.vertical(|ui| {
+                                ui.set_width(width - 28.0 - 26.0 - 30.0);
+                                ui.label(egui::RichText::new(&red.title).color(Color32::WHITE).strong().size(14.0));
+                                for line in &red.lines {
+                                    ui.label(egui::RichText::new(line).color(Color32::WHITE).size(12.5));
+                                }
+                            });
+                            let (x, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+                            if resp.hovered() {
+                                ui.painter().circle_filled(x.center(), 11.0, RED_HOVER);
+                            }
+                            let (c, k) = (x.center(), 4.5);
+                            let pen = Stroke::new(1.8, Color32::WHITE);
+                            ui.painter().line_segment([c + vec2(-k, -k), c + vec2(k, k)], pen);
+                            ui.painter().line_segment([c + vec2(-k, k), c + vec2(k, -k)], pen);
+                            closed = resp.on_hover_text("Close").clicked();
+                        });
+                    });
+            });
+        let hovered = area.response.contains_pointer();
+        if let Some(left) = red.left.as_mut()
+            && !hovered
+        {
+            *left -= dt;
+            closed |= *left <= 0.0;
+        }
+        if closed {
+            gone.push(red.id);
+        }
+        y += area.response.rect.height() + 8.0;
+    }
+    app.notices_live.red.retain(|red| !gone.contains(&red.id));
+    if !app.notices_live.red.is_empty() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 }
 
