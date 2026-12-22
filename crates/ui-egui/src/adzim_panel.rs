@@ -363,10 +363,12 @@ fn brain_script() -> Option<PathBuf> {
 }
 
 /// The brain's command: python3 from the PATH the launcher set (Homebrew's first) on the Mac; on Windows the app's
-/// own `tools\uv.exe` (Python 3.12, downloaded by uv the first time), or python from the PATH in a dev build.
+/// own `tools\uv.exe`, or the one in the `tools` folder AI Suite's apps share beside them (Python 3.12, downloaded by
+/// uv the first time), or python from the PATH in a dev build.
 fn brain_command(script: &std::path::Path) -> std::process::Command {
     if cfg!(windows) {
-        let uv = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("tools").join("uv.exe"))).filter(|u| u.is_file());
+        let exe = std::env::current_exe().unwrap_or_default();
+        let uv = exe.ancestors().skip(1).take(2).map(|d| d.join("tools").join("uv.exe")).find(|u| u.is_file());
         if let Some(uv) = uv {
             let mut c = std::process::Command::new(uv);
             c.args(["run", "--quiet", "--no-project", "--python", "3.12", "--script"]).arg(script);

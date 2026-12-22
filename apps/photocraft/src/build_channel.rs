@@ -14,7 +14,7 @@ pub fn is_nightly_version(version: &str) -> bool {
         && parts[3].strip_prefix('g').is_some_and(|sha| sha.len() == 12 && sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
 }
 pub fn windows_icon_path(nightly: bool) -> &'static str {
-    if nightly { "../../assets/app-icon/photocraft-nightly.ico" } else { "../../assets/app-icon/photocraft.ico" }
+    if nightly { "../../assets/app-icon/photocraft-nightly.ico" } else { "../../adzim/brand/PhotoAI.ico" }
 }
 
 #[cfg(test)]
@@ -22,7 +22,7 @@ mod tests {
     use super::*;
     #[test]
     fn windows_resource_uses_the_flavor_specific_icon_without_changing_stable() {
-        assert_eq!(windows_icon_path(false), "../../assets/app-icon/photocraft.ico");
+        assert_eq!(windows_icon_path(false), "../../adzim/brand/PhotoAI.ico");
         assert_eq!(windows_icon_path(true), "../../assets/app-icon/photocraft-nightly.ico");
     }
 

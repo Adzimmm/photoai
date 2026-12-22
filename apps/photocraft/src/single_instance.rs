@@ -195,6 +195,13 @@ pub fn without_relaunch_safe_gpu(mut options: Vec<PerProcess>, gpu_startup_failu
     options
 }
 
+/// `options` without the automation roots, which PhotoAI's launcher (AdzimKraf fork) gives the editor's own window; an
+/// option a person adds stays, and keeps its launch separate.
+pub fn without_automation_roots(mut options: Vec<PerProcess>) -> Vec<PerProcess> {
+    options.retain(|option| !matches!(option, PerProcess::AutomationReadRoot | PerProcess::AutomationWriteRoot));
+    options
+}
+
 /// Why this launch runs as its own instance, or `None` to take part in single-instance.
 pub fn skip_reason(c: &LaunchContext) -> Option<String> {
     if !c.per_user_settings {

@@ -70,7 +70,7 @@ pub fn platform_dir(env: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> 
         return home.map(|h| h.join("Library/Application Support/FotoKraf"));
     }
     if cfg!(windows) {
-        return env("APPDATA").filter(|a| !a.is_empty()).map(|a| PathBuf::from(a).join("FotoKraf"));
+        return env("APPDATA").filter(|a| !a.is_empty()).map(|a| PathBuf::from(a).join("PhotoAI")); // adzim/launcher's folder too
     }
     // XDG requires absolute paths. With Windows handled above, a root is sufficient,
     // including on wasm where is_absolute does not recognize rooted paths.

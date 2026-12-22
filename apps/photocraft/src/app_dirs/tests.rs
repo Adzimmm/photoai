@@ -39,7 +39,7 @@ fn no_marker_uses_the_platform_dir() {
     if cfg!(target_os = "macos") {
         assert_eq!(dir, root.join("home/Library/Application Support/Photocraft"));
     } else if cfg!(windows) {
-        assert_eq!(dir, root.join("appdata").join("Photocraft"));
+        assert_eq!(dir, root.join("appdata").join("PhotoAI"));
     } else {
         assert_eq!(dir, root.join("home/.config/photocraft"));
     }
@@ -120,7 +120,7 @@ fn autosaves_stay_out_of_the_roaming_profile() {
     let local = root.join("local");
     let env = env_of(&[("LOCALAPPDATA", &local)]);
     let platform = DataDir { dir: Some(settings.clone()), mode: Mode::Platform, warning: None };
-    let expected = if cfg!(windows) { local.join("Photocraft").join("Recovery") } else { settings.join("Recovery") };
+    let expected = if cfg!(windows) { local.join("PhotoAI").join("Recovery") } else { settings.join("Recovery") };
     assert_eq!(resolve_recovery(&platform, &env), Some(expected));
     for mode in [Mode::Override, Mode::Portable] {
         let d = DataDir { dir: Some(settings.clone()), mode, warning: None };

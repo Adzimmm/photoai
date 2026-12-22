@@ -342,6 +342,15 @@ fn only_per_user_launches_without_process_options_take_part() {
     assert_eq!(reason.as_deref(), Some("--safe-gpu, PHOTOCRAFT_GPU_ADAPTER only applies to a new process"));
 }
 
+/// PhotoAI's launcher gives the editor's own window the automation roots: they don't keep that launch apart, while an
+/// option a person adds still does.
+#[test]
+fn the_agents_folders_do_not_keep_the_window_apart() {
+    let roots = [PerProcess::AutomationReadRoot, PerProcess::AutomationWriteRoot];
+    assert!(without_automation_roots(roots.to_vec()).is_empty());
+    assert_eq!(without_automation_roots([&roots[..], &[PerProcess::SafeGpu]].concat()), [PerProcess::SafeGpu]);
+}
+
 /// #1540: inside a Flatpak sandbox the hand-off runs over a Unix socket in the app's runtime
 /// directory, which every sandbox of the app shares, with the same lock, token and reply.
 #[cfg(unix)]

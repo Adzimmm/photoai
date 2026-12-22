@@ -891,27 +891,36 @@ fn resize(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
     out
 }
 
-/// Where Codex is: the PATH a Mac app gets has no Homebrew or ~/.local/bin, so those come first.
+/// Where Codex is: the PATH a Mac app gets has no Homebrew or ~/.local/bin, so those come first. On Windows PATH comes
+/// first: the launcher puts the app's own tools there.
+#[cfg(not(windows))]
 fn codex_command() -> std::process::Command {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
     let mut dirs: Vec<PathBuf> = vec![home.join(".local/bin"), "/opt/homebrew/bin".into(), "/usr/local/bin".into(), home.join(".npm-global/bin")];
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        dirs.push(PathBuf::from(appdata).join("npm"));
-    }
     dirs.extend(std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default());
     let path = std::env::join_paths(&dirs).unwrap_or_default();
-    let names: &[&str] = if cfg!(windows) { &["codex.cmd", "codex.exe", "codex"] } else { &["codex"] };
-    let exe = dirs.iter().flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from("codex"));
-    #[cfg(windows)]
-    let mut c = {
-        use std::os::windows::process::CommandExt;
-        let mut c = std::process::Command::new("cmd.exe");
-        c.arg("/c").arg(exe).creation_flags(0x0800_0000);
-        c
-    };
-    #[cfg(not(windows))]
+    let exe = dirs.iter().map(|d| d.join("codex")).find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from("codex"));
     let mut c = std::process::Command::new(exe);
     c.env("PATH", path);
+    c
+}
+
+#[cfg(windows)]
+fn codex_command() -> std::process::Command {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    dirs.extend(std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".local").join("bin")));
+    dirs.extend(std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("npm")));
+    codex_command_in(&dirs)
+}
+
+/// The first codex.exe, or npm's codex.cmd, in `dirs`, with no console window. Started directly, not through
+/// `cmd.exe /c`: that loses the quotes of a path with a space in it (`C:\Users\First Last`). Rust quotes a .cmd's arguments.
+#[cfg(windows)]
+fn codex_command_in(dirs: &[PathBuf]) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let exe = dirs.iter().flat_map(|d| ["codex.exe", "codex.cmd"].map(|n| d.join(n))).find(|p| p.is_file());
+    let mut c = std::process::Command::new(exe.unwrap_or_else(|| PathBuf::from("codex")));
+    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     c
 }
 
@@ -1173,6 +1182,18 @@ mod tests {
 
     fn solid(path: &Path, w: u32, h: u32, c: [u8; 4]) {
         write_png(path, &(0..w * h).flat_map(|_| c).collect::<Vec<u8>>(), w, h).unwrap();
+    }
+
+    /// npm's codex.cmd in a user folder with a space still starts, and gets its quoted settings whole.
+    #[cfg(windows)]
+    #[test]
+    fn codex_starts_from_a_folder_with_a_space() {
+        let dir = std::env::temp_dir().join(format!("photoai codex {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("codex.cmd"), "@echo [%~1] [%2]\r\n").unwrap();
+        let out = codex_command_in(std::slice::from_ref(&dir)).args(["two words", "exec"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "[two words] [exec]");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

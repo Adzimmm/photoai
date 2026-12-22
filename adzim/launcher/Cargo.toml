@@ -1,0 +1,27 @@
+# PhotoAI's Windows launcher ("PhotoAI.exe" in AI Suite): app-launcher.zsh's job on Windows. Std only, its own
+# workspace. For the packager (build-windows.ps1 in filmcraft-adzim):
+#   launcher  photoai-launcher.exe   -> <App>\PhotoAI.exe
+#   engine    photocraft.exe         -> <App>\photocraft.exe             (-p photocraft)
+#   cli       photocraft-cli.exe     -> <App>\adzim\photocraft-cli.exe   (-p photocraft-cli)
+#             both with `--features heif`, as adzim/make_app.sh builds them
+#   brain     adzim-agent\brain\{kraf_otak.py,agent_jobs.py} (or this repo's adzim\ copies: the same) -> <App>\adzim\
+#   guide     adzim\FOTOKRAF.md      -> <App>\adzim\FOTOKRAF.md          (the name must stay: ADZIM_APP is FotoKraf)
+#   logo      adzim\brand\PhotoAI.icns, or PhotoAI-256.png and PhotoAI.ico
+#   port      9888 (another free one when it is taken), tools: uv.exe and Codex (no ffmpeg)
+#   cargo build --release --manifest-path adzim/launcher/Cargo.toml --target x86_64-pc-windows-msvc
+[package]
+name = "photoai-launcher"
+version = "1.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[[bin]]
+name = "photoai-launcher"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "s"
+strip = true
+
+[workspace]

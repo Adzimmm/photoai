@@ -27,7 +27,7 @@ fn main() {
             std::process::exit(1);
         }
     };
-    println!("cargo:rerun-if-changed=../../assets/app-icon/photocraft.ico");
+    println!("cargo:rerun-if-changed=../../adzim/brand/PhotoAI.ico");
     println!("cargo:rerun-if-changed=../../assets/app-icon/photocraft-nightly.ico");
     println!("cargo:rerun-if-env-changed=PHOTOCRAFT_REQUIRE_WINRES");
     println!("cargo:rerun-if-changed=git_checkout.rs");
@@ -63,10 +63,10 @@ fn main() {
     }
     let mut res = winresource::WindowsResource::new();
     res.set_icon(build_channel::windows_icon_path(nightly))
-        .set("ProductName", if nightly { "PhotoCraft Nightly" } else { "PhotoCraft" })
-        .set("FileDescription", if nightly { "PhotoCraft Nightly image editor" } else { "PhotoCraft image editor" })
-        .set("CompanyName", "Learning Machines LLC")
-        .set("LegalCopyright", "Copyright (c) the PhotoCraft authors. MIT OR Apache-2.0.")
+        .set("ProductName", if nightly { "PhotoCraft Nightly" } else { "PhotoAI" })
+        .set("FileDescription", if nightly { "PhotoCraft Nightly image editor" } else { "PhotoAI" })
+        .set("CompanyName", if nightly { "Learning Machines LLC" } else { "Adzim" })
+        .set("LegalCopyright", "PhotoAI (AdzimKraf), built on PhotoCraft (c) the PhotoCraft authors. MIT OR Apache-2.0.")
         .set("OriginalFilename", "photocraft.exe")
         .set("InternalName", "photocraft");
     if nightly {

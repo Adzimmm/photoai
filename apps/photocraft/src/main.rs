@@ -262,11 +262,15 @@ fn claim_single_instance(
     launch_options.extend_from_slice(&single_instance::env_launch_options());
     // The CPU-compatibility relaunch's `--safe-gpu` is not a person's: it takes part.
     let launch_options = single_instance::without_relaunch_safe_gpu(launch_options, std::env::var_os("PHOTOCRAFT_GPU_STARTUP_FAILURE").as_deref());
+    // PhotoAI (AdzimKraf fork): its launcher opens the control channel for the Agent in the editor's one window, so
+    // that launch takes the later ones' files as any other does.
+    let agent_window = std::env::var_os("ADZIM_CTL_PORT").is_some();
+    let launch_options = if agent_window { single_instance::without_automation_roots(launch_options) } else { launch_options };
     let context = single_instance::LaunchContext {
         per_user_settings: launch_profile::current().is_nightly() || app_dirs::current().mode == app_dirs::Mode::Platform,
         new_instance_flag: new_instance && !nightly,
         new_instance_env: new_instance_env.as_deref(),
-        control: control && !nightly,
+        control: control && !nightly && !agent_window,
         unreadable_paths,
         launch_options: if nightly { &[] } else { &launch_options },
     };
