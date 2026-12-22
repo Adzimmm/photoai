@@ -37,7 +37,7 @@ const INPUT_MAX_LINES: usize = 6;
 const MAX_FILES: usize = 10;
 
 /// Claude Code's model aliases and effort levels (Codex's come from the brain's `models.json`).
-const CLAUDE_MODELS: [(&str, &str); 4] = [("fable", "Fable 5.2"), ("opus", "Opus 5.5"), ("sonnet", "Sonnet 5.5"), ("haiku", "Haiku 5.5")];
+const CLAUDE_MODELS: [(&str, &str); 4] = [("fable", "Fable 5.2"), ("opus", "Opus 5.6"), ("sonnet", "Sonnet 5.6"), ("haiku", "Haiku 5.5")];
 const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// The colours, from the app's own theme plus Adzim's blue (the robot button's).
@@ -1210,7 +1210,7 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
                         });
                         ui.add_space(4.0);
                         let rows = if is_client() {
-                            [("claude", "Design work", "Opus 5.5 · medium effort"), ("chatgpt", "Everything else", "newest Sol model · default effort")]
+                            [("claude", "Design work", "Opus 5.6 · medium effort"), ("chatgpt", "Everything else", "newest Sol model · default effort")]
                         } else {
                             [("claude", "Claude Code", "Your own Claude account"), ("chatgpt", "Codex", "Your own ChatGPT account")]
                         };

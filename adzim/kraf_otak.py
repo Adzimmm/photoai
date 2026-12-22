@@ -402,7 +402,7 @@ def prompt_for(msgs, brain, last_brain):
 
 
 CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]                  # claude --effort
-CLAUDE_MODELS = [("fable", "Fable 5.2"), ("opus", "Opus 5.5"), ("sonnet", "Sonnet 5.5"), ("haiku", "Haiku 5.5")]
+CLAUDE_MODELS = [("fable", "Fable 5.2"), ("opus", "Opus 5.6"), ("sonnet", "Sonnet 5.6"), ("haiku", "Haiku 5.5")]
 
 
 def write_catalog():
