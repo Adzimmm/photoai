@@ -43,7 +43,7 @@ JSON
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@SHORT_VERSION@/${VERSION%%-*}/g" -e "s/@BUILD_SHA@/$SHA/g" \
     -e 's|<string>ai.storyteller.photocraft</string>|<string>my.adzim.fotokraf</string>|' \
     -e 's|<string>PhotoCraft</string>|<string>PhotoAI</string>|g' \
-    -e 's|Copyright © the PhotoCraft authors.|PhotoAI (AdzimKraf), built on PhotoCraft © the PhotoCraft authors.|' \
+    -e 's|Copyright © the PhotoCraft authors.|PhotoAI, built on PhotoCraft © the PhotoCraft authors.|' \
     -e 's|UTExportedTypeDeclarations|UTImportedTypeDeclarations|' \
     packaging/macos/Info.plist.in > $APP/Contents/Info.plist
 plutil -lint $APP/Contents/Info.plist >/dev/null

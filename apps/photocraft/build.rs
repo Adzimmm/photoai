@@ -65,8 +65,8 @@ fn main() {
     res.set_icon(build_channel::windows_icon_path(nightly))
         .set("ProductName", if nightly { "PhotoCraft Nightly" } else { "PhotoAI" })
         .set("FileDescription", if nightly { "PhotoCraft Nightly image editor" } else { "PhotoAI" })
-        .set("CompanyName", if nightly { "Learning Machines LLC" } else { "Adzim" })
-        .set("LegalCopyright", "PhotoAI (AdzimKraf), built on PhotoCraft (c) the PhotoCraft authors. MIT OR Apache-2.0.")
+        .set("CompanyName", if nightly { "Learning Machines LLC" } else { "AI Suite" })
+        .set("LegalCopyright", "PhotoAI, built on PhotoCraft (c) the PhotoCraft authors. MIT OR Apache-2.0.")
         .set("OriginalFilename", "photocraft.exe")
         .set("InternalName", "photocraft");
     if nightly {

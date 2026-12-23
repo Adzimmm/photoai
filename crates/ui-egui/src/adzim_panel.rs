@@ -231,7 +231,7 @@ fn login_names(brain: &str) -> (&'static str, &'static str) {
     if brain == "claude" { ("Claude", "Anthropic") } else { ("ChatGPT", "OpenAI") }
 }
 
-/// The assistant's name on screen: "Bots" in a client build, "Adzim" in the owner's own app.
+/// The assistant's name on screen: "Bots" in a client build, "Agent" otherwise.
 fn bot_name() -> &'static str {
     if is_client() { "Bots" } else { "Agent" }
 }
