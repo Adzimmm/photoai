@@ -111,23 +111,76 @@ fn stop_ends_the_run_as_stopped() {
     b.brain(true, "Thinking", None);
     // Stop is at the right end of the chat box's toolbar, below the text
     let chat = b.h.get_by_role(egui::accesskit::Role::MultilineTextInput).rect();
-    let at = egui::pos2(chat.right() - 15.0, b.h.get_by_label("Agent sounds").rect().center().y);
+    let at = chat.right_bottom() + egui::vec2(-15.0, 22.0);
     super::typing_tests::click(&mut b.h, at);
     assert!(b.dir.join("stop").is_file(), "Stop was pressed");
     b.brain(false, "", Some(json!({"id": 1, "kind": "done", "secs": 1})));
     assert!(b.shows("Stopped after"));
 }
 
+/// The sound switch on the robot's edge: it does not open or close the panel, its choice is kept, and the keys stay with
+/// the chat box, or with the app when the panel is closed.
 #[test]
-fn the_sound_button_is_remembered_and_leaves_the_keys_with_the_chat_box() {
+fn the_sound_switch_on_the_robot_is_remembered_and_leaves_the_keys_where_they_were() {
     let mut b = Bench::new("sound");
     b.h.state_mut().ui.tool = Tool::Move;
-    for (n, on) in [false, true, false].into_iter().enumerate() {
-        b.h.get_by_label("Agent sounds").click();
-        b.h.run_steps(4);
+    let mut on = true;
+    let mut switch = |b: &mut Bench| {
+        let name = format!("Agent sound: {}", if on { "on" } else { "off" });
+        let at = b.h.get_by_label(&name).rect();
+        assert!(at.width() >= 20.0 && at.height() >= 20.0);
+        super::typing_tests::click(&mut b.h, at.center());
+        on = !on;
         assert_eq!(Alerts::load(&b.dir).sound_on, on);
+    };
+    for n in 1..=3 {
+        switch(&mut b);
         super::typing_tests::press(&mut b.h, egui::Key::B, "b", egui::Modifiers::NONE);
-        assert_eq!((with(|p| p.input.len()), b.h.state().ui.tool), (n + 1, Tool::Move), "the letter went to the chat box");
+        assert_eq!((with(|p| p.input.len()), b.h.state().ui.tool), (n, Tool::Move), "the letter went to the chat box");
+    }
+    let robot = b.h.get_by_role_and_label(egui::accesskit::Role::Button, "Agent").rect();
+    let panel = b.h.ctx.memory(|m| m.area_rect(egui::Id::unique("adzim_panel"))).unwrap();
+    assert!(!panel.intersects(robot));
+    super::typing_tests::click(&mut b.h, robot.center());
+    assert!(!with(|p| p.open), "the rest of the robot closes the panel");
+    switch(&mut b);
+    super::typing_tests::press(&mut b.h, egui::Key::B, "b", egui::Modifiers::NONE);
+    assert_eq!((with(|p| p.open), b.h.state().ui.tool), (false, Tool::Brush), "closed: the letter is the app's");
+}
+
+/// A sign-in that waits for the browser is started over by the brain; the panel opens no address of its own.
+#[test]
+fn a_waiting_sign_in_is_started_over_through_the_brain() {
+    let mut b = Bench::new("login");
+    for brain in ["claude", "chatgpt"] {
+        with(|p| p.brain = brain.into());
+        for (n, (state, detail, again)) in [
+            ("out", "Claude Code is not on this computer yet. Logging in installs it first.", false),
+            ("waiting", "Installing Claude Code (about 300 MB, the first time only)…", false),
+            ("waiting", "Press Authorize in your browser. This signs in by itself.", true),
+            ("waiting", "Signed in. Checking that it answers…", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let login = json!({brain: {"state": state, "detail": detail, "url": ""}});
+            let path = b.dir.join("login.json");
+            super::write_atomic(&path, &login.to_string()).unwrap();
+            b.written += 1;
+            let t = std::time::SystemTime::now() + Duration::from_secs(b.written);
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(t).unwrap();
+            with(|p| p.last_poll = None);
+            b.h.run_steps(3);
+            assert!(b.shows(detail) && !super::typing(), "{n}");
+            assert_eq!(b.shows("Cancel"), state == "waiting", "{detail}");
+            assert_eq!(b.shows("Open the sign-in page again"), again, "{detail}");
+            if again {
+                b.h.get_by_label("Open the sign-in page again").click();
+                b.h.run_steps(3);
+                assert_eq!(std::fs::read_to_string(b.dir.join("login")).unwrap(), brain);
+                std::fs::remove_file(b.dir.join("login")).unwrap();
+            }
+        }
     }
 }
 

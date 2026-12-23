@@ -1,6 +1,6 @@
 //! The Agent's timer and its alerts: how long the Agent has worked on what the editor sent, how it ended, and the
-//! sound and the notification that say so (played and shown by `agent_alert.py`), with an icon in Windows' notification
-//! area that shows the time and then the end (`agent_tray.py`). The contract is section 3 of
+//! sound and the notification that say so (played and shown by `agent_alert.py`), with a pill on Windows' taskbar
+//! that shows the time and then the end (`agent_tray.py`). The contract is section 3 of
 //! `adzim/SUITE-FORMAT.md` in filmcraft-adzim.
 //!
 //! Needs only std and serde_json. PremiereAI and PhotoAI keep a copy of this file, the same byte for byte: change it
@@ -69,7 +69,7 @@ pub struct Now<'a> {
     pub recording: bool,
     /// Makes the command that runs a Python script.
     pub python: &'a dyn Fn(&Path) -> Command,
-    /// `agent_alert.py`, with `agent_tray.py` beside it; none = no sound, no notification and no icon.
+    /// `agent_alert.py`, with `agent_tray.py` beside it; none = no sound, no notification and no pill.
     pub script: Option<PathBuf>,
 }
 
@@ -92,9 +92,9 @@ pub struct Alerts {
     /// The newest outcome of this run, seen while the Agent went on (a second prompt), and its seconds.
     held: Option<(Outcome, Duration)>,
     last: Option<(Outcome, Duration)>,
-    /// The way to the icon in the notification area; dropping it takes the icon away.
+    /// The way to the pill on the taskbar; dropping it takes the pill away.
     tray: Option<Sender<String>>,
-    /// The icon was asked for in this run (it is asked for once, also when it cannot be shown).
+    /// The pill was asked for in this run (it is asked for once, also when it cannot be shown).
     tray_asked: bool,
 }
 
@@ -238,7 +238,7 @@ impl Alerts {
         self.end(kind, idle.saturating_duration_since(started), now);
     }
 
-    /// Takes the icon away; a run under way that was not stopped asks for a new one.
+    /// Takes the pill away; a run under way that was not stopped asks for a new one.
     fn clear_tray(&mut self) {
         self.tray = None;
         self.tray_asked = false;
@@ -252,7 +252,7 @@ impl Alerts {
         self.held = None;
         self.last = Some((kind, total));
         match (kind.word(), &self.tray) {
-            // the way stays open: the icon goes when the editor has seen it, at the next run, or with this app
+            // the way stays open: the pill goes when the editor has seen it, at the next run, or with this app
             (Some(word), Some(tray)) => {
                 let end = json!({"end": word, "text": kind.words(total)});
                 let _ = tray.send(format!("{end}\n"));
@@ -290,7 +290,7 @@ impl Alerts {
 }
 
 /// Starts `agent_tray.py` for a run that has taken `secs` so far; what is sent on the way it returns are its input lines.
-/// Its input closes when that way is dropped, or when this app ends in any way: the icon then goes. Windows only.
+/// Its input closes when that way is dropped, or when this app ends in any way: the pill then goes. Windows only.
 fn tray(dir: &Path, secs: Duration, now: &Now) -> Option<Sender<String>> {
     let script = now.script.as_deref()?.with_file_name("agent_tray.py");
     if !cfg!(windows) || !script.is_file() {
@@ -590,10 +590,10 @@ mod tests {
         assert!(b.end().is_none() && b.runs(0).is_empty());
     }
 
-    /// The icon's helper gets the run's end as a line, and its input closes at Stop and at the next run.
+    /// The pill's helper gets the run's end as a line, and its input closes at Stop and at the next run.
     #[cfg(windows)]
     #[test]
-    fn the_icon_is_told_the_end_and_goes_with_its_run() {
+    fn the_pill_is_told_the_end_and_goes_with_its_run() {
         // the fake helper: writes a line when it starts, each line it is told, and one when its input closes
         const HELPER: &str = "& { $f = $env:TRAY_FILE; [IO.File]::AppendAllText($f, 'start;'); while (($l = [Console]::In.ReadLine()) -ne $null) { [IO.File]::AppendAllText($f, $l + ';') }; [IO.File]::AppendAllText($f, 'closed;') }";
         let mut b = Bench::new("tray");

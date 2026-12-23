@@ -28,7 +28,7 @@ use std::time::{Instant, SystemTime};
 
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Key, KeyboardShortcut, Layout, Margin, Modifiers, Pos2, Rect, RichText, Sense,
-    Stroke, StrokeKind, pos2, vec2,
+    Stroke, StrokeKind, Vec2, pos2, vec2,
 };
 use serde_json::{Value, json};
 
@@ -38,6 +38,14 @@ const BRAINS: [(&str, &str); 2] = [("claude", "Claude"), ("chatgpt", "ChatGPT")]
 const POLL_SECS: f32 = 0.4;
 const INPUT_MAX_LINES: usize = 6;
 const MAX_FILES: usize = 10;
+/// The robot button: its size, and its middle from the window's bottom right corner.
+const ROBOT: f32 = 34.0;
+const ROBOT_AT: Vec2 = vec2(-31.0, -51.0);
+/// The sound switch on the robot's edge: its middle from the robot's, and the square that takes its clicks.
+const SOUND_AT: Vec2 = vec2(-15.0, -15.0);
+const SOUND_HIT: f32 = 22.0;
+/// The robot and its sound switch, up from the window's bottom: the panel stays above them.
+const ROBOT_H: f32 = 78.0;
 
 /// Claude Code's model aliases and effort levels (Codex's come from the brain's `models.json`).
 const CLAUDE_MODELS: [(&str, &str); 4] = [("fable", "Fable 5.2"), ("opus", "Opus 5.6"), ("sonnet", "Sonnet 5.6"), ("haiku", "Haiku 5.5")];
@@ -53,6 +61,7 @@ struct Tokens {
     text_faint: Color32,
     well: Color32,
     field_bg: Color32,
+    panel: Color32,
     border: Color32,
     hover: Color32,
     separator: Color32,
@@ -69,6 +78,7 @@ impl Tokens {
             text_faint: v.weak_text_color().gamma_multiply(0.7),
             well: v.widgets.inactive.weak_bg_fill,
             field_bg: v.extreme_bg_color,
+            panel: v.panel_fill,
             border: v.widgets.noninteractive.bg_stroke.color,
             hover: v.widgets.hovered.weak_bg_fill,
             separator: v.widgets.noninteractive.bg_stroke.color,
@@ -120,6 +130,8 @@ struct Panel {
     /// The chat box takes the keys when it is next drawn: the panel opened, or a click in it left them with nothing,
     /// and what is typed next would run the app's shortcuts.
     want_input: bool,
+    /// The chat box had the keys when the pointer was last pressed: the sound switch gives them back.
+    keys_at_press: bool,
     /// The panel was open in the last frame.
     was_open: bool,
     /// A client build's update check: the answer on its way, the newer release found, and when it was asked.
@@ -131,14 +143,14 @@ struct Panel {
     install: Option<InstallState>,
     /// The app was asked to close for the update (once).
     closing: bool,
-    /// Each brain's login on this computer, from the brain's `login.json` {brain: {"state", "detail", "url"}}: "in",
-    /// "out", "waiting", "error" ("" = not known yet), what it says, and the sign-in page while waiting.
-    logins: BTreeMap<String, (String, String, String)>,
+    /// Each brain's login on this computer, from the brain's `login.json` {brain: {"state", "detail"}}: "in", "out",
+    /// "waiting", "error" ("" = not known yet), and what it says. (Its "url" is not for the panel: opened from here,
+    /// Claude's page gives a code to copy instead of signing in.)
+    logins: BTreeMap<String, (String, String)>,
     /// The brain the login screen is for now (one not signed in, the one signing in first), and its state.
     login_for: String,
     login_state: String,
     login_detail: String,
-    login_url: String,
     login_mtime: Option<SystemTime>,
     /// ChatGPT was just signed in to; taken by [`chatgpt_signed_in`].
     signed_in: bool,
@@ -475,6 +487,7 @@ impl Panel {
             composer_h: 0.0,
             input_focused: false,
             want_input: false,
+            keys_at_press: false,
             was_open: false,
             release_rx: None,
             release: None,
@@ -486,7 +499,6 @@ impl Panel {
             login_for: String::new(),
             login_state: String::new(),
             login_detail: String::new(),
-            login_url: String::new(),
             login_mtime: None,
             signed_in: false,
             undo: None,
@@ -562,6 +574,7 @@ impl Panel {
         // the sign-ins are not known until this brain has looked at them
         let _ = std::fs::remove_file(self.dir.join("login.json"));
         self.logins.clear();
+        self.pick_login();
         let log = std::fs::File::create(self.dir.join("otak.log")).ok();
         let mut cmd = brain_start(&script);
         cmd.env("ADZIM_DIR", &self.dir).env("ADZIM_APP", self.app).env("ADZIM_PPID", std::process::id().to_string());
@@ -641,7 +654,7 @@ impl Panel {
                 let e = &v[*b];
                 if e.is_object() {
                     let s = |k: &str| e[k].as_str().unwrap_or_default().to_string();
-                    self.logins.insert((*b).to_string(), (s("state"), s("detail"), s("url")));
+                    self.logins.insert((*b).to_string(), (s("state"), s("detail")));
                 }
             }
             self.signed_in |= !matches!(before.as_str(), "" | "in") && self.login_of("chatgpt") == "in";
@@ -728,8 +741,7 @@ impl Panel {
         let picked = login_brains().iter().find(|b| **b == self.brain && matches!(st(b).as_str(), "waiting" | "out" | "error"));
         let first = if is_client() { waiting.or(out) } else { picked.or(waiting).or(out) };
         self.login_for = first.map_or(String::new(), |b| (*b).to_string());
-        let (state, detail, url) = self.logins.get(&self.login_for).cloned().unwrap_or_default();
-        (self.login_state, self.login_detail, self.login_url) = (state, detail, url);
+        (self.login_state, self.login_detail) = self.logins.get(&self.login_for).cloned().unwrap_or_default();
     }
 
     /// A brain the panel signs in to is not signed in on this computer: the panel shows its login screen (the owner's
@@ -743,12 +755,12 @@ impl Panel {
         self.logins.get(brain).map_or("", |l| l.0.as_str())
     }
 
-    /// Starts a brain's sign-in: the brain runs `claude auth login` (installing Claude Code first if this computer has
-    /// none) or `codex login` with no window, which opens the sign-in page in the browser.
+    /// Starts a brain's sign-in, afresh when one already waits: the brain runs `claude auth login` (installing Claude Code
+    /// first if this computer has none) or `codex login` with no window, which opens the sign-in page in the browser.
     fn start_login(&mut self, brain: &str) {
         self.ensure_brain();
         self.flag_for("login", brain);
-        self.logins.insert(brain.to_string(), ("waiting".into(), "Opening the sign-in page in your browser…".into(), String::new()));
+        self.logins.insert(brain.to_string(), ("waiting".into(), "Opening the sign-in page in your browser…".into()));
         self.pick_login();
     }
 
@@ -775,8 +787,8 @@ impl Panel {
     }
 
     fn pick_files(&mut self) {
-        if self.picked.is_some() {
-            return;
+        if self.picked.is_some() || cfg!(test) {
+            return; // a test opens no window on the screen of who runs it
         }
         let (tx, rx) = std::sync::mpsc::channel();
         self.picked = Some(rx);
@@ -786,7 +798,7 @@ impl Panel {
             let out = {
                 // Windows' own Open dialog, through PowerShell (no extra crate)
                 let ps = format!(
-                    "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect = $true; $d.Title = 'References for Agent ({})'; if ($d.ShowDialog() -eq 'OK') {{ [Console]::OutputEncoding = [Text.Encoding]::UTF8; $d.FileNames }}",
+                    "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect = $true; if (-not [Environment]::GetFolderPath('Desktop')) {{ $d.InitialDirectory = $env:SystemDrive + '\\' }}; $d.Title = 'References for Agent ({})'; if ($d.ShowDialog() -eq 'OK') {{ [Console]::OutputEncoding = [Text.Encoding]::UTF8; $d.FileNames }}",
                     app.replace('\'', "''")
                 );
                 no_window(std::process::Command::new("powershell.exe").args(["-NoProfile", "-STA", "-Command", &ps])).output()
@@ -947,11 +959,9 @@ enum Glyph {
     Plus,
     Up,
     Stop,
-    Sound,
-    Muted,
 }
 
-/// A round button with a drawn glyph ("+", send, stop, the sound switch).
+/// A round button with a drawn glyph ("+", send, stop).
 fn round_button(ui: &mut egui::Ui, size: f32, glyph: Glyph, fill: Option<Color32>, fg: Color32, t: &Tokens, enabled: bool) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(size, size), if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
@@ -982,30 +992,50 @@ fn round_button(ui: &mut egui::Ui, size: f32, glyph: Glyph, fill: Option<Color32
         Glyph::Stop => {
             p.rect_filled(Rect::from_center_size(c, vec2(k * 1.4, k * 1.4)), 2.0, fg);
         }
-        Glyph::Sound | Glyph::Muted => {
-            // a loudspeaker, then its waves or a cross
-            p.rect_filled(Rect::from_center_size(c - vec2(k * 0.95, 0.0), vec2(k * 0.5, k * 0.9)), 0.0, fg);
-            let cone = vec![c + vec2(-k * 0.8, -k * 0.45), c + vec2(-k * 0.05, -k), c + vec2(-k * 0.05, k), c + vec2(-k * 0.8, k * 0.45)];
-            p.add(egui::Shape::convex_polygon(cone, fg, Stroke::NONE));
-            let thin = Stroke::new(1.3, fg);
-            if matches!(glyph, Glyph::Sound) {
-                for r in [0.55, 1.05] {
-                    let arc = (-4..=4).map(|i| {
-                        let a = i as f32 * 0.2;
-                        c + vec2(k * 0.15 + a.cos() * k * r, a.sin() * k * r)
-                    });
-                    p.add(egui::Shape::line(arc.collect(), thin));
-                }
-            } else {
-                p.line_segment([c + vec2(k * 0.4, -k * 0.4), c + vec2(k * 1.2, k * 0.4)], thin);
-                p.line_segment([c + vec2(k * 1.2, -k * 0.4), c + vec2(k * 0.4, k * 0.4)], thin);
-            }
-        }
     }
     if resp.hovered() && enabled {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp
+}
+
+/// The Agent's sound on or off: a small loudspeaker disc on the robot's edge, filled with its waves (on) or hollow and
+/// struck through (off). The text's colour on the panel's, so it stands out on any theme and on the robot.
+fn sound_switch(ui: &mut egui::Ui, on: bool, t: &Tokens) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(SOUND_HIT, SOUND_HIT), Sense::click());
+    let name = if on { "Agent sound: on" } else { "Agent sound: off" };
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
+    let (p, c) = (ui.painter(), rect.center());
+    let (disc, ink) = if on { (t.text, t.panel) } else { (t.panel, t.text) };
+    let r = if resp.hovered() { 9.5 } else { 8.5 };
+    if resp.has_focus() {
+        p.circle_filled(c, r + 4.0, t.text);
+    }
+    p.circle_filled(c, r + 1.5, t.panel); // apart from the robot
+    p.circle(c, r - 0.5, disc, Stroke::new(1.0, t.text));
+    let at = |x: f32, y: f32| c + vec2(x, y);
+    let horn = [(-5.0, -1.5), (-3.0, -1.5), (0.0, -4.0), (0.0, 4.0), (-3.0, 1.5), (-5.0, 1.5)];
+    p.add(egui::Shape::convex_polygon(horn.iter().map(|(x, y)| at(*x, *y)).collect(), ink, Stroke::NONE));
+    if on {
+        for wave in [2.4, 4.8] {
+            let arc = (-4..=4).map(|i| {
+                let a = i as f32 * 0.21;
+                at(wave * a.cos(), wave * a.sin())
+            });
+            p.add(egui::Shape::line(arc.collect(), Stroke::new(1.2, ink)));
+        }
+    } else {
+        p.line_segment([at(-4.0, -5.5), at(5.5, 4.0)], Stroke::new(2.4, disc));
+        p.line_segment([at(-4.8, -4.8), at(4.8, 4.8)], Stroke::new(1.4, ink));
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.on_hover_text(if on {
+        "Agent sound: on. A short sound when the Agent is done, fails or asks you something. Click to turn it off"
+    } else {
+        "Agent sound: off. Click to turn it on"
+    })
 }
 
 /// One message: Adzim's at the left after the mark, the editor's at the right in the accent.
@@ -1622,17 +1652,6 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
             if round_button(ui, 28.0, Glyph::Plus, None, t.text, t, true).on_hover_text("Add references: pictures, sound or documents").clicked() {
                 want_pick = true;
             }
-            let on = p.alerts.sound_on;
-            let sound = round_button(ui, 28.0, if on { Glyph::Sound } else { Glyph::Muted }, None, if on { t.text } else { t.text_dim }, t, true);
-            sound.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, "Agent sounds"));
-            let tip = if on {
-                "Agent sounds are on: a short sound when the Agent is done, fails or asks you something. Click to turn them off"
-            } else {
-                "Agent sounds are off. Click to turn them on"
-            };
-            if sound.on_hover_text(tip).clicked() {
-                p.alerts.set_sound(!on);
-            }
             let gap = ui.spacing().item_spacing.x;
             let room = (ui.available_width() - 30.0 - 3.0 * gap - 4.0).max(60.0);
             let compact = room < 220.0;
@@ -1771,17 +1790,23 @@ fn login_screen(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) {
         ui.add_space(16.0);
         if waiting {
             // what it waits for: Claude Code's install, the editor in the browser, or the brain's first answer
-            let what = if p.login_detail.is_empty() { "Waiting for you in the browser…" } else { p.login_detail.as_str() };
-            ui.horizontal(|ui| {
-                let w = 18.0 + 8.0 + ui.painter().layout_no_wrap(what.into(), font(12.0), t.text).size().x;
-                ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-                ui.add(egui::Spinner::new().size(18.0).color(t.accent));
-                ui.label(RichText::new(what).font(font(12.0)).color(t.text));
-            });
-            ui.add_space(12.0);
-            let again = egui::Button::new(RichText::new("Open the sign-in page again").font(font(12.0))).corner_radius(8.0).min_size(vec2(220.0, 30.0));
-            if ui.add_enabled(!p.login_url.is_empty(), again).on_hover_text("If the browser did not open, or you closed it").clicked() {
-                open_url(&p.login_url);
+            let what = if p.login_detail.is_empty() { "Waiting for you in the browser…".to_string() } else { p.login_detail.clone() };
+            ui.add(egui::Spinner::new().size(18.0).color(t.accent));
+            ui.add_space(4.0);
+            ui.label(RichText::new(&what).font(font(12.0)).color(t.text));
+            ui.add_space(8.0);
+            match login_step(&what) {
+                Step::Install => {
+                    ui.label(RichText::new("This can take a few minutes. The sign-in page then opens by itself.").font(font(12.0)).color(t.text_dim));
+                }
+                Step::Browser => {
+                    let again = egui::Button::new(RichText::new("Open the sign-in page again").font(font(12.0))).corner_radius(8.0).min_size(vec2(220.0, 30.0));
+                    let tip = "If the browser did not open, you closed it, or it shows a code to copy: starts the sign-in again";
+                    if ui.add(again).on_hover_text(tip).clicked() {
+                        p.start_login(&brain);
+                    }
+                }
+                Step::Check => {}
             }
             ui.add_space(4.0);
             if ui.add(egui::Button::new(RichText::new("Cancel").font(font(12.0))).frame(false)).clicked() {
@@ -1798,7 +1823,7 @@ fn login_screen(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) {
             }
             if !p.login_detail.is_empty() {
                 ui.add_space(8.0);
-                let red = p.login_state == "error" || p.login_detail.contains("Try again");
+                let red = p.login_state == "error" || p.login_detail.to_lowercase().contains("try again");
                 let c = if red { Color32::from_rgb(0xff, 0x4d, 0x5e) } else { t.text_dim };
                 ui.label(RichText::new(&p.login_detail).font(font(11.5)).color(c));
             }
@@ -1810,6 +1835,28 @@ fn login_screen(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) {
                 .color(t.text_faint),
         );
     });
+}
+
+/// What a sign-in under way waits for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Step {
+    /// Claude Code's download, the first time on a computer.
+    Install,
+    /// The editor, in the browser.
+    Browser,
+    /// The brain's first answer, signed in.
+    Check,
+}
+
+/// The step a sign-in is at, from what the brain says of it (`agent_login.py`).
+fn login_step(detail: &str) -> Step {
+    if detail.starts_with("Installing") {
+        Step::Install
+    } else if detail.starts_with("Signed in") {
+        Step::Check
+    } else {
+        Step::Browser
+    }
 }
 
 fn window(ctx: &egui::Context, p: &mut Panel) {
@@ -1829,8 +1876,8 @@ fn window(ctx: &egui::Context, p: &mut Panel) {
         .collapsible(false)
         .pivot(Align2::RIGHT_BOTTOM)
         .default_pos(screen.right_bottom() - vec2(16.0, 80.0))
-        // never over the round A button, even at a position remembered from an older panel
-        .constrain_to(egui::Rect::from_min_max(screen.min, screen.max - vec2(0.0, 64.0)))
+        // never over the robot button, even at a position remembered from an older panel
+        .constrain_to(egui::Rect::from_min_max(screen.min, screen.max - vec2(0.0, ROBOT_H)))
         .show(ctx, |ui| {
             close = contents(ui, p, &t);
         });
@@ -1905,7 +1952,7 @@ pub fn ask_sign_in(brain: &str) {
     let Some(p) = guard.as_mut() else { return };
     p.open = true;
     if p.login_of(brain) != "waiting" {
-        p.logins.insert(brain.to_string(), ("out".into(), String::new(), String::new()));
+        p.logins.insert(brain.to_string(), ("out".into(), String::new()));
         p.pick_login();
     }
     p.menu_open = !p.needs_login();
@@ -1919,6 +1966,9 @@ pub fn show(ctx: &egui::Context, app: &'static str) {
         p.open = !p.open;
     }
     p.release_tick();
+    if ctx.input(|i| i.pointer.any_pressed()) {
+        p.keys_at_press = p.open && p.input_focused; // before the chat box sees the press
+    }
     if p.open {
         p.ensure_brain();
         window(ctx, p);
@@ -1926,28 +1976,50 @@ pub fn show(ctx: &egui::Context, app: &'static str) {
         ctx.data_mut(|d| d.remove::<egui::Rect>(egui::Id::unique("agent-panel-drop-rect")));
     }
     p.was_open = p.open;
-    let busy = p.working();
-    let t = Tokens::of(&ctx.global_style().visuals);
-    egui::Area::new(egui::Id::unique("adzim_button"))
-        .anchor(Align2::RIGHT_BOTTOM, vec2(-14.0, -34.0))
-        .order(egui::Order::Foreground)
-        .show(ctx, |ui| {
-            let (rect, resp) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
-            let fill = if resp.hovered() { t.accent_hover } else { t.accent };
-            robot(ui.painter(), rect.center(), 16.0, fill);
-            if busy {
-                ui.painter().circle_filled(rect.right_top() + vec2(-4.0, 4.0), 4.5, Color32::from_rgb(0xff, 0xb0, 0x20));
-            }
-            if resp.has_focus() {
-                // a clicked egui button keeps keyboard focus, and a focused widget makes the app hold back every shortcut (Cmd+Z too)
-                resp.surrender_focus();
-            }
-            if resp.on_hover_text(format!("Agent ({SHORTCUT})")).clicked() {
-                p.open = !p.open;
-            }
-        });
-    if p.open || busy {
+    robot_button(ctx, p);
+    if p.open || p.working() {
         ctx.request_repaint_after(std::time::Duration::from_secs_f32(POLL_SECS));
+    }
+}
+
+/// The robot that opens and closes the panel, and on its edge the sound switch. A click leaves neither with the keys: a
+/// focused widget makes the app hold back every shortcut (Cmd+Z too).
+fn robot_button(ctx: &egui::Context, p: &mut Panel) {
+    let t = Tokens::of(&ctx.global_style().visuals);
+    // each in an area of its own size, so what lies between them stays the app's
+    let area = |id: &'static str, middle: Vec2, size: f32| {
+        egui::Area::new(egui::Id::unique(id)).anchor(Align2::RIGHT_BOTTOM, middle + Vec2::splat(size / 2.0)).order(egui::Order::Foreground)
+    };
+    let robot_area = area("adzim_button", ROBOT_AT, ROBOT).show(ctx, |ui| {
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(ROBOT), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Agent"));
+        robot(ui.painter(), rect.center(), ROBOT / 2.0, if resp.hovered() { t.accent_hover } else { t.accent });
+        if p.working() {
+            ui.painter().circle_filled(rect.right_top() + vec2(-4.0, 4.0), 4.5, Color32::from_rgb(0xff, 0xb0, 0x20));
+        }
+        if resp.has_focus() {
+            ui.painter().circle_stroke(rect.center(), ROBOT / 2.0 + 1.0, Stroke::new(2.0, t.text));
+        }
+        if resp.clicked_by(egui::PointerButton::Primary) {
+            resp.surrender_focus();
+        }
+        if resp.on_hover_text(format!("Agent ({SHORTCUT})")).clicked() {
+            p.open = !p.open;
+        }
+    });
+    let on = p.alerts.sound_on;
+    let sound_area = area("adzim_sound", ROBOT_AT + SOUND_AT, SOUND_HIT).show(ctx, |ui| sound_switch(ui, on, &t));
+    // above the robot, also once that was clicked
+    ctx.set_sublayer(robot_area.response.layer_id, sound_area.response.layer_id);
+    let sound = sound_area.inner;
+    if sound.clicked() {
+        p.alerts.set_sound(!on);
+        ctx.request_repaint();
+    }
+    if sound.clicked_by(egui::PointerButton::Primary) {
+        // the keys stay whose they were: the chat box's, or the app's
+        sound.surrender_focus();
+        p.want_input = p.open && p.keys_at_press;
     }
 }
 

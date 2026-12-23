@@ -161,7 +161,7 @@ begin
   if FileExists(ExpandConstant('{%USERPROFILE}\.local\bin\claude.exe')) or (FileSearch('claude.exe', GetEnv('PATH')) <> '') then
     Claude := 'Claude Code: found on this PC'
   else
-    Claude := 'Claude Code: not on this PC. Your first Claude sign-in, in the Agent panel, installs it (about 300 MB)';
+    Claude := 'Claude Code: not on this PC. Your first Claude sign-in, in the Agent panel, installs it (about 330 MB)';
   Result := 'The Agent:' + NewLine + Space + Claude + NewLine + Space + 'Codex (ChatGPT): comes with {#Title}' + NewLine + NewLine;
   if MemoDirInfo <> '' then Result := Result + MemoDirInfo + NewLine + NewLine;
   if MemoTasksInfo <> '' then Result := Result + MemoTasksInfo;

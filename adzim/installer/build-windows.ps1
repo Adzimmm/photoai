@@ -284,7 +284,7 @@ Screen: 1366 x 768 or larger
 
 No administrator rights: the setup installs for your Windows account only.
 
-The Agent needs the internet, and your own Claude or ChatGPT account with a plan that includes Claude Code or Codex. You sign in from the Agent panel; no API key is needed. Codex (for ChatGPT) comes with $Name. Claude Code does not: if this PC has none, your first Claude sign-in in the Agent panel installs it (about 300 MB).
+The Agent needs the internet, and your own Claude or ChatGPT account with a plan that includes Claude Code or Codex. You sign in from the Agent panel; no API key is needed. Codex (for ChatGPT) comes with $Name. Claude Code does not: if this PC has none, your first Claude sign-in in the Agent panel installs it (about 330 MB).
 
 If you use AI Suite: AI Suite installs and updates $Name too, so you do not need this setup.
 "@.Replace("`r`n", "`n").Replace("`n", "`r`n"), [Text.UTF8Encoding]::new($true))
