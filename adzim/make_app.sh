@@ -19,7 +19,7 @@ rm -rf "$WORK"; mkdir -p $APP/Contents/{MacOS,Resources/adzim}
 cp target/release/photocraft $APP/Contents/MacOS/fotokraf-engine
 cp adzim/app-launcher.zsh $APP/Contents/MacOS/PhotoAI
 chmod 755 $APP/Contents/MacOS/PhotoAI
-cp adzim/{kraf_otak.py,agent_jobs.py,FOTOKRAF.md} $APP/Contents/Resources/adzim/
+cp ../adzim-agent/brain/{kraf_otak.py,agent_jobs.py,agent_login.py,agent_pictures.py} adzim/FOTOKRAF.md $APP/Contents/Resources/adzim/   # the brain is shared (adzim-agent, beside this repo)
 # PhotoCraft's AI Integrations point MCP clients at the CLI beside the app (`photocraft-cli mcp`)
 cp target/release/photocraft-cli $APP/Contents/MacOS/photocraft-cli
 cp adzim/brand/PhotoAI.icns $APP/Contents/Resources/PhotoAI.icns
