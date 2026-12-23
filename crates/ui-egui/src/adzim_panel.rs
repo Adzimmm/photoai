@@ -9,7 +9,8 @@
 //! control channel (the launcher starts the app with that channel and its token). They talk through files in
 //! `~/Library/Application Support/<App>/adzim/`:
 //! - `inbox/<id>.json`  the panel's messages {"id", "text", "files", "t"} (written whole, then renamed in)
-//! - `state.json`       the brain's {"lines": [{"who": "me"|"adzim"|"note", "text", "files"?, "id"?}], "busy", "status"}
+//! - `state.json`       the brain's {"lines": [{"who": "me"|"adzim"|"note", "text", "files"?, "id"?}], "busy", "status",
+//!   "outcome"?: {"id", "kind": "done"|"failed"|"question"|"stopped", "secs"}}, how the last answer ended (`runs.rs`)
 //! - `settings.json`    {"brain": "claude"|"chatgpt", "model": {brain: id}, "effort": {brain: level}}, by the panel
 //! - `models.json`      the brain's catalog {brain: [{"id", "label", "efforts": [..]}]}, for the pickers
 //! - `stop`, `clear`    present once: stop the answer being made / start a new conversation
@@ -30,6 +31,8 @@ use egui::{
     Stroke, StrokeKind, pos2, vec2,
 };
 use serde_json::{Value, json};
+
+mod runs;
 
 const BRAINS: [(&str, &str); 2] = [("claude", "Claude"), ("chatgpt", "ChatGPT")];
 const POLL_SECS: f32 = 0.4;
@@ -147,6 +150,11 @@ struct Panel {
     usage_mtime: Option<SystemTime>,
     usage_open: bool,
     usage_refreshing: bool,
+    /// The timer of the editor's messages and the sound at their end, and how the brain says the last answer ended.
+    alerts: crate::agent_alert::Alerts,
+    outcome: Option<Value>,
+    /// The brain is missing, did not start, or ended in the middle of an answer: the run under way has failed.
+    brain_failed: bool,
 }
 
 /// A newer client release from `latest.json`: {"version", "url", "notes", "installer", "sha256", "size"}.
@@ -387,7 +395,19 @@ fn own_python(tools: &std::path::Path) -> Option<PathBuf> {
     Some(tools.join("python").join("python.exe")).filter(|p| p.is_file())
 }
 
-/// The brain's command: python3 from the PATH the launcher set (Homebrew's first) on the Mac; on Windows the app's
+/// The brain's script and its name: `agent_boot.py kraf_otak` when that file is beside it (it starts the newest brain this
+/// computer has, or the one in the app), else `kraf_otak.py` itself.
+fn brain_start(script: &std::path::Path) -> std::process::Command {
+    let boot = script.with_file_name("agent_boot.py");
+    if script.file_name().is_some_and(|n| n == "kraf_otak.py") && boot.is_file() {
+        let mut c = brain_command(&boot);
+        c.arg("kraf_otak");
+        return c;
+    }
+    brain_command(script)
+}
+
+/// The command that runs one of the brain's scripts: python3 from the PATH the launcher set (Homebrew's first) on the Mac; on Windows the app's
 /// own `tools`, or the folder AI Suite's apps share beside them: its Python, else its uv.exe (Python 3.12, downloaded by
 /// uv the first time), or python from the PATH in a dev build.
 fn brain_command(script: &std::path::Path) -> std::process::Command {
@@ -474,6 +494,9 @@ impl Panel {
             usage_mtime: None,
             usage_open: false,
             usage_refreshing: false,
+            alerts: crate::agent_alert::Alerts::load(&dir),
+            outcome: None,
+            brain_failed: false,
             dir,
         };
         p.poll(true);
@@ -523,6 +546,9 @@ impl Panel {
             let log = String::from_utf8_lossy(&log);
             let why = log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no reason given").trim();
             self.note = format!("The Agent stopped and is started again: {why}");
+            // what it worked on is lost; a message it had not taken is still there for the next one
+            self.brain_failed = self.busy && self.pending.is_empty();
+            self.busy = false;
         }
         if self.started.is_some_and(|t| t.elapsed().as_secs() < 10) {
             return;
@@ -530,13 +556,14 @@ impl Panel {
         self.started = Some(Instant::now());
         let Some(script) = brain_script() else {
             self.note = format!("{}'s Agent brain is missing (Resources/adzim/kraf_otak.py)", display(self.app));
+            self.brain_failed = true;
             return;
         };
         // the sign-ins are not known until this brain has looked at them
         let _ = std::fs::remove_file(self.dir.join("login.json"));
         self.logins.clear();
         let log = std::fs::File::create(self.dir.join("otak.log")).ok();
-        let mut cmd = brain_command(&script);
+        let mut cmd = brain_start(&script);
         cmd.env("ADZIM_DIR", &self.dir).env("ADZIM_APP", self.app).env("ADZIM_PPID", std::process::id().to_string());
         if is_client() {
             cmd.env("ADZIM_CLIENT", "1");
@@ -555,7 +582,10 @@ impl Panel {
                 let _ = std::fs::write(self.dir.join("brain.pid"), c.id().to_string());
                 self.child = Some(c);
             }
-            Err(e) => self.note = format!("Could not start the Agent's brain: {e}"),
+            Err(e) => {
+                self.note = format!("Could not start the Agent's brain: {e}");
+                self.brain_failed = true;
+            }
         }
     }
 
@@ -650,6 +680,7 @@ impl Panel {
         let ids: Vec<&str> = v["lines"].as_array().map(|a| a.iter().filter_map(|l| l["id"].as_str()).collect()).unwrap_or_default();
         self.pending.retain(|(id, _, _)| !ids.contains(&id.as_str()));
         self.busy = v["busy"].as_bool().unwrap_or(false);
+        self.outcome = v.get("outcome").filter(|o| o.is_object()).cloned();
         self.status = v["status"].as_str().unwrap_or("").into();
     }
 
@@ -673,6 +704,7 @@ impl Panel {
             Ok(()) => {
                 self.pending.push((id, text, std::mem::take(&mut self.files)));
                 self.input.clear();
+                self.alerts.sent();
             }
             Err(e) => self.note = format!("Could not send: {e}"),
         }
@@ -915,9 +947,11 @@ enum Glyph {
     Plus,
     Up,
     Stop,
+    Sound,
+    Muted,
 }
 
-/// A round button with a drawn glyph ("+", send, stop).
+/// A round button with a drawn glyph ("+", send, stop, the sound switch).
 fn round_button(ui: &mut egui::Ui, size: f32, glyph: Glyph, fill: Option<Color32>, fg: Color32, t: &Tokens, enabled: bool) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(size, size), if enabled { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
@@ -947,6 +981,25 @@ fn round_button(ui: &mut egui::Ui, size: f32, glyph: Glyph, fill: Option<Color32
         }
         Glyph::Stop => {
             p.rect_filled(Rect::from_center_size(c, vec2(k * 1.4, k * 1.4)), 2.0, fg);
+        }
+        Glyph::Sound | Glyph::Muted => {
+            // a loudspeaker, then its waves or a cross
+            p.rect_filled(Rect::from_center_size(c - vec2(k * 0.95, 0.0), vec2(k * 0.5, k * 0.9)), 0.0, fg);
+            let cone = vec![c + vec2(-k * 0.8, -k * 0.45), c + vec2(-k * 0.05, -k), c + vec2(-k * 0.05, k), c + vec2(-k * 0.8, k * 0.45)];
+            p.add(egui::Shape::convex_polygon(cone, fg, Stroke::NONE));
+            let thin = Stroke::new(1.3, fg);
+            if matches!(glyph, Glyph::Sound) {
+                for r in [0.55, 1.05] {
+                    let arc = (-4..=4).map(|i| {
+                        let a = i as f32 * 0.2;
+                        c + vec2(k * 0.15 + a.cos() * k * r, a.sin() * k * r)
+                    });
+                    p.add(egui::Shape::line(arc.collect(), thin));
+                }
+            } else {
+                p.line_segment([c + vec2(k * 0.4, -k * 0.4), c + vec2(k * 1.2, k * 0.4)], thin);
+                p.line_segment([c + vec2(k * 1.2, -k * 0.4), c + vec2(k * 0.4, k * 0.4)], thin);
+            }
         }
     }
     if resp.hovered() && enabled {
@@ -1038,7 +1091,7 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
     if close_resp.clicked() {
         close = true;
     }
-    let working = p.busy || !p.pending.is_empty();
+    let working = p.working();
     let running = p.brain_running();
     let (dot, words) = if p.needs_login() {
         let n = login_names(&p.login_for).0;
@@ -1046,7 +1099,7 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
     } else if !p.note.is_empty() {
         (Color32::from_rgb(0xff, 0x4d, 0x5e), short(&p.note, 60))
     } else if working {
-        (t.accent_hover, if p.status.is_empty() { "Working…".to_string() } else { p.status.clone() })
+        (t.accent_hover, if p.status.is_empty() { "Working…".to_string() } else { p.status_shown() })
     } else if running && p.login_of(&p.brain).is_empty() {
         (t.text_faint, "Getting the Agent ready…".to_string())
     } else if running {
@@ -1414,11 +1467,15 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
     let input_h = lines as f32 * row_h + 10.0;
     let chips_h = if p.files.is_empty() { 0.0 } else { 30.0 };
     let composer_h = if p.composer_h > 0.0 { p.composer_h } else { input_h.max(32.0) + chips_h + 18.0 };
-    let list_h = (ui.available_height() - composer_h - 10.0).max(48.0);
+    // the timer: its line sits between the conversation and the composer, once there was a message
+    let run = p.run_line();
+    let run_h = if run.is_some() { 22.0 } else { 0.0 };
+    let list_h = (ui.available_height() - composer_h - run_h - 10.0).max(48.0);
     let roomy = list_h > 230.0;
 
     // ---- the conversation
     let mut suggestion = None;
+    let status = p.status_shown();
     egui::ScrollArea::vertical()
         .id_salt("adzim-chat-scroll")
         .max_height(list_h)
@@ -1475,7 +1532,7 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
                                 let a = 0.3 + 0.7 * ((tm * 5.0 - k as f64 * 0.8).sin().max(0.0) as f32);
                                 ui.painter().circle_filled(pos2(r.min.x + 5.0 + k as f32 * 8.0, r.center().y), 3.0, t.accent_hover.gamma_multiply(a));
                             }
-                            let s = if p.status.is_empty() { "Thinking…" } else { p.status.as_str() };
+                            let s = if status.is_empty() { "Thinking…" } else { status.as_str() };
                             ui.label(RichText::new(s).font(font(12.0)).color(t.text_dim));
                         });
                     });
@@ -1485,6 +1542,18 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
         });
     if let Some(s) = suggestion {
         p.input = s;
+    }
+
+    // ---- the timer: the time so far, then the total and how it ended
+    if let Some((line, running)) = run {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), run_h - ui.spacing().item_spacing.y), Sense::hover());
+        let label = ui.put(r, egui::Label::new(RichText::new(line).font(font(11.5)).color(if running { t.accent_hover } else { t.text_dim })));
+        if running {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        } else {
+            // a screen reader says how it ended, not each second
+            ui.ctx().accesskit_node_builder(label.id, |n| n.set_live(egui::accesskit::Live::Polite));
+        }
     }
 
     // ---- the composer: references, the input (grows, then scrolls), then "+", model, effort and send
@@ -1552,6 +1621,17 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
         ui.horizontal(|ui| {
             if round_button(ui, 28.0, Glyph::Plus, None, t.text, t, true).on_hover_text("Add references: pictures, sound or documents").clicked() {
                 want_pick = true;
+            }
+            let on = p.alerts.sound_on;
+            let sound = round_button(ui, 28.0, if on { Glyph::Sound } else { Glyph::Muted }, None, if on { t.text } else { t.text_dim }, t, true);
+            sound.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, "Agent sounds"));
+            let tip = if on {
+                "Agent sounds are on: a short sound when the Agent is done, fails or asks you something. Click to turn them off"
+            } else {
+                "Agent sounds are off. Click to turn them on"
+            };
+            if sound.on_hover_text(tip).clicked() {
+                p.alerts.set_sound(!on);
             }
             let gap = ui.spacing().item_spacing.x;
             let room = (ui.available_width() - 30.0 - 3.0 * gap - 4.0).max(60.0);
@@ -1643,6 +1723,7 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
     }
     if stop {
         p.flag("stop");
+        p.alerts.stop_pressed();
     }
     if want_pick {
         p.pick_files();
@@ -1837,7 +1918,6 @@ pub fn show(ctx: &egui::Context, app: &'static str) {
     if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::A))) {
         p.open = !p.open;
     }
-    p.poll(false);
     p.release_tick();
     if p.open {
         p.ensure_brain();
@@ -1846,7 +1926,7 @@ pub fn show(ctx: &egui::Context, app: &'static str) {
         ctx.data_mut(|d| d.remove::<egui::Rect>(egui::Id::unique("agent-panel-drop-rect")));
     }
     p.was_open = p.open;
-    let busy = p.busy || !p.pending.is_empty();
+    let busy = p.working();
     let t = Tokens::of(&ctx.global_style().visuals);
     egui::Area::new(egui::Id::unique("adzim_button"))
         .anchor(Align2::RIGHT_BOTTOM, vec2(-14.0, -34.0))
@@ -1867,6 +1947,21 @@ pub fn show(ctx: &egui::Context, app: &'static str) {
             }
         });
     if p.open || busy {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f32(POLL_SECS));
+    }
+}
+
+/// Reads what the brain wrote and notices the end of a run. Call in the app's logic, which runs before each frame and also
+/// while the window is minimised or covered, when [`show`] does not.
+pub fn tick(ctx: &egui::Context) {
+    let Ok(mut guard) = panel().lock() else { return };
+    let Some(p) = guard.as_mut() else { return };
+    p.poll(false);
+    if p.alerts.running().is_some() {
+        p.ensure_brain(); // one that ended is started again and the run told as failed, also with the panel closed
+    }
+    p.alerts_tick(ctx);
+    if p.working() || p.alerts.running().is_some() {
         ctx.request_repaint_after(std::time::Duration::from_secs_f32(POLL_SECS));
     }
 }
@@ -1966,5 +2061,7 @@ pub fn can_install(installer: &str) -> bool {
     cfg!(windows) && installer.starts_with("https://")
 }
 
+#[cfg(test)]
+mod runs_tests;
 #[cfg(test)]
 mod typing_tests;

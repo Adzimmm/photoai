@@ -24,6 +24,12 @@ macro_rules! tl {
         $crate::i18n::t($s)
     };
 }
+/// The Agent's timer and sounds (AdzimKraf fork-only), a copy of `../adzim-agent/src/alert.rs`, the same byte for byte (so
+/// not formatted here; `adzim_panel`'s tests compare them).
+#[cfg(not(target_arch = "wasm32"))]
+#[rustfmt::skip]
+#[allow(dead_code)]
+mod agent_alert;
 /// Adzim, the AI panel (AdzimKraf fork-only).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod adzim_panel;

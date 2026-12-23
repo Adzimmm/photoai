@@ -33,7 +33,7 @@ fn chat_box(h: &mut H) {
 }
 
 /// A key press as winit reports it: the key, the text it types, its release.
-fn press(h: &mut H, key: Key, text: &str, modifiers: Modifiers) {
+pub(super) fn press(h: &mut H, key: Key, text: &str, modifiers: Modifiers) {
     // both in one frame, as from the OS: `Harness::event` would give each a frame of its own
     h.input_mut().events.push(Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers });
     if !text.is_empty() {
@@ -168,7 +168,7 @@ fn a_click_in_the_panel_keeps_the_keys_and_one_outside_gives_them_back() {
     assert_eq!((typed().as_str(), h.state().ui.tool), ("buat", Tool::Brush), "the canvas has the keys");
 }
 
-fn click(h: &mut H, at: egui::Pos2) {
+pub(super) fn click(h: &mut H, at: egui::Pos2) {
     h.event(Event::PointerMoved(at));
     h.run_steps(1);
     for pressed in [true, false] {

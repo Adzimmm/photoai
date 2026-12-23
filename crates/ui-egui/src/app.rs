@@ -306,6 +306,9 @@ impl eframe::App for PhotocraftApp {
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.logic_frame(ctx, frame);
+        // FotoKraf (AdzimKraf fork): the Agent's answers and the end of its run, also while the window is hidden
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::adzim_panel::tick(ctx);
     }
 
     /// Drain the platform's tablet reader (WinTab, Wayland) before the frame's input is processed.

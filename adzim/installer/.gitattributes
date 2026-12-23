@@ -1,0 +1,3 @@
+# the Mac needs LF, whatever git does on Windows
+*.sh text eol=lf
+app.conf text eol=lf
