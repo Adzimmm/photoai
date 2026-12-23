@@ -328,6 +328,11 @@ pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// save (Save in Background off, #6207) blocks the app until the file is written: only Esc reaches it, to cancel
 /// while it still encodes (see `jobs_ui::tick`).
 pub fn escape_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    // Esc in the Agent's chat box (drawn after this) leaves the box: the selection and the view stay.
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::adzim_panel::typing() {
+        return;
+    }
     if crate::screen_picker::busy(app) || crate::jobs_ui::foreground_save(app).is_some() {
         return;
     }

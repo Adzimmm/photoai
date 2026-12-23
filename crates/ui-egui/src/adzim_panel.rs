@@ -114,6 +114,11 @@ struct Panel {
     menu_open: bool,
     composer_h: f32,
     input_focused: bool,
+    /// The chat box takes the keys when it is next drawn: the panel opened, or a click in it left them with nothing,
+    /// and what is typed next would run the app's shortcuts.
+    want_input: bool,
+    /// The panel was open in the last frame.
+    was_open: bool,
     /// A client build's update check: the answer on its way, the newer release found, and when it was asked.
     release_rx: Option<std::sync::mpsc::Receiver<Option<Release>>>,
     release: Option<Release>,
@@ -270,7 +275,19 @@ const SHORTCUT: &str = if cfg!(target_os = "macos") { "⌘⇧A" } else { "Ctrl+S
 /// How often a client build asks for a newer release.
 const RELEASE_EVERY_SECS: u64 = 6 * 3600;
 
-static PANEL: Mutex<Option<Panel>> = Mutex::new(None);
+/// The window's panel.
+#[cfg(not(test))]
+fn panel() -> &'static Mutex<Option<Panel>> {
+    static PANEL: Mutex<Option<Panel>> = Mutex::new(None);
+    &PANEL
+}
+
+/// Tests each run on a thread of their own: a panel one of them opens is not the others'.
+#[cfg(test)]
+fn panel() -> &'static Mutex<Option<Panel>> {
+    thread_local!(static PANEL: &'static Mutex<Option<Panel>> = Box::leak(Box::default()));
+    PANEL.with(|p| *p)
+}
 
 /// The name the editor sees: the apps were renamed, and the internal name (`app`) keeps their data folder.
 fn display(app: &str) -> &str {
@@ -303,6 +320,9 @@ fn suggestions(app: &str) -> &'static [&'static str] {
 }
 
 pub(crate) fn data_dir(app: &str) -> PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("photoai-test-agent-{}", std::process::id())).join(app);
+    }
     // the launcher's choice wins (a client build keeps its data in a folder of its own)
     if let Some(d) = std::env::var_os("ADZIM_DIR").map(PathBuf::from).filter(|d| d.is_absolute()) {
         return d;
@@ -434,6 +454,8 @@ impl Panel {
             menu_open: false,
             composer_h: 0.0,
             input_focused: false,
+            want_input: false,
+            was_open: false,
             release_rx: None,
             release: None,
             release_checked: None,
@@ -1518,6 +1540,10 @@ fn contents(ui: &mut egui::Ui, p: &mut Panel, t: &Tokens) -> bool {
                     .inner
             })
             .inner;
+        if p.want_input && !egui::Popup::is_any_open(ui.ctx()) {
+            p.want_input = false;
+            r.request_focus();
+        }
         p.input_focused = r.has_focus();
         if r.has_focus() && plain && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
             send = true;
@@ -1731,6 +1757,17 @@ fn window(ctx: &egui::Context, p: &mut Panel) {
     // otherwise leave the app's shortcuts (Undo among them) held back until the editor clicked the canvas.
     if let Some(area) = shown.map(|w| w.response.rect) {
         release_focus(ctx, area);
+        // A click in the panel is for the Agent: the chat box takes the keys again. One outside is for the app.
+        let clicked = ctx.input(|i| i.pointer.any_click().then(|| i.pointer.interact_pos()).flatten());
+        if let Some(at) = clicked {
+            p.want_input = area.contains(at) && !ctx.text_edit_focused();
+        }
+    }
+    if !p.was_open {
+        p.want_input = true; // just opened: ready to type in
+    }
+    if p.want_input && !p.needs_login() && !egui::Popup::is_any_open(ctx) {
+        ctx.request_repaint();
     }
     if close {
         p.open = false;
@@ -1753,7 +1790,7 @@ pub fn release_focus(ctx: &egui::Context, area: egui::Rect) {
 /// Whether the editor is typing in the Adzim chat box: the app then runs none of the shortcuts those keys fired
 /// (the panel is drawn after the app's interface, so the key stage can take its keys for the canvas's tools).
 pub fn typing() -> bool {
-    PANEL.lock().ok().and_then(|g| g.as_ref().map(|p| p.open && p.input_focused)).unwrap_or(false)
+    panel().lock().ok().and_then(|g| g.as_ref().map(|p| p.open && p.input_focused)).unwrap_or(false)
 }
 
 /// Undo or Redo pressed this frame, taken from the text field about to be drawn. An empty field has nothing of its own to
@@ -1772,18 +1809,18 @@ pub fn undo_key(ui: &egui::Ui) -> Option<&'static str> {
 
 /// The Undo or Redo pressed in the empty chat box since this was last asked: the command to run on the document.
 pub fn take_undo() -> Option<&'static str> {
-    PANEL.lock().ok().and_then(|mut g| g.as_mut().and_then(|p| p.undo.take()))
+    panel().lock().ok().and_then(|mut g| g.as_mut().and_then(|p| p.undo.take()))
 }
 
 /// Whether ChatGPT was signed in to since this was last asked.
 pub fn chatgpt_signed_in() -> bool {
-    PANEL.lock().ok().and_then(|mut g| g.as_mut().map(|p| std::mem::take(&mut p.signed_in))).unwrap_or(false)
+    panel().lock().ok().and_then(|mut g| g.as_mut().map(|p| std::mem::take(&mut p.signed_in))).unwrap_or(false)
 }
 
 /// Opens the panel where `brain`, found signed out on this computer, is signed in to: its login screen when it is the one
 /// in use, else the menu that lists both.
 pub fn ask_sign_in(brain: &str) {
-    let Ok(mut guard) = PANEL.lock() else { return };
+    let Ok(mut guard) = panel().lock() else { return };
     let Some(p) = guard.as_mut() else { return };
     p.open = true;
     if p.login_of(brain) != "waiting" {
@@ -1795,7 +1832,7 @@ pub fn ask_sign_in(brain: &str) {
 
 /// Draws the robot button and, when open, the panel. Call once per frame, after the app's own interface.
 pub fn show(ctx: &egui::Context, app: &'static str) {
-    let Ok(mut guard) = PANEL.lock() else { return };
+    let Ok(mut guard) = panel().lock() else { return };
     let p = guard.get_or_insert_with(|| Panel::new(app));
     if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::A))) {
         p.open = !p.open;
@@ -1808,6 +1845,7 @@ pub fn show(ctx: &egui::Context, app: &'static str) {
     } else {
         ctx.data_mut(|d| d.remove::<egui::Rect>(egui::Id::unique("agent-panel-drop-rect")));
     }
+    p.was_open = p.open;
     let busy = p.busy || !p.pending.is_empty();
     let t = Tokens::of(&ctx.global_style().visuals);
     egui::Area::new(egui::Id::unique("adzim_button"))
@@ -1927,3 +1965,6 @@ fn install_no_window(c: &mut std::process::Command) -> &mut std::process::Comman
 pub fn can_install(installer: &str) -> bool {
     cfg!(windows) && installer.starts_with("https://")
 }
+
+#[cfg(test)]
+mod typing_tests;

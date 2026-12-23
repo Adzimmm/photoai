@@ -274,7 +274,8 @@ fn has_keys(tool: Tool) -> bool {
 /// with the Path Operations menu is active, as in Photoshop. `+` is ⇧= on many layouts and the
 /// keypad's key on all, so ⇧ is allowed; with these tools ⇧+ / ⇧− step no blend mode.
 pub fn handle_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    if !has_keys(app.ui.tool) {
+    // typed in a text field (the Agent's chat box, say), they are its text
+    if !has_keys(app.ui.tool) || ctx.text_edit_focused() {
         return;
     }
     let ops: Vec<&str> = ctx.input_mut(|i| {
