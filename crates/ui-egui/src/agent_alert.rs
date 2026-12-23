@@ -1,12 +1,15 @@
 //! The Agent's timer and its alerts: how long the Agent has worked on what the editor sent, how it ended, and the
-//! sound and the notification that say so (played and shown by `agent_alert.py`). The contract is section 3 of
+//! sound and the notification that say so (played and shown by `agent_alert.py`), with an icon in Windows' notification
+//! area that shows the time and then the end (`agent_tray.py`). The contract is section 3 of
 //! `adzim/SUITE-FORMAT.md` in filmcraft-adzim.
 //!
 //! Needs only std and serde_json. PremiereAI and PhotoAI keep a copy of this file, the same byte for byte: change it
 //! here, then there.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -66,7 +69,7 @@ pub struct Now<'a> {
     pub recording: bool,
     /// Makes the command that runs a Python script.
     pub python: &'a dyn Fn(&Path) -> Command,
-    /// `agent_alert.py`; none = no sound and no notification.
+    /// `agent_alert.py`, with `agent_tray.py` beside it; none = no sound, no notification and no icon.
     pub script: Option<PathBuf>,
 }
 
@@ -89,6 +92,10 @@ pub struct Alerts {
     /// The newest outcome of this run, seen while the Agent went on (a second prompt), and its seconds.
     held: Option<(Outcome, Duration)>,
     last: Option<(Outcome, Duration)>,
+    /// The way to the icon in the notification area; dropping it takes the icon away.
+    tray: Option<Sender<String>>,
+    /// The icon was asked for in this run (it is asked for once, also when it cannot be shown).
+    tray_asked: bool,
 }
 
 impl Alerts {
@@ -108,6 +115,8 @@ impl Alerts {
             primed: false,
             held: None,
             last: None,
+            tray: None,
+            tray_asked: false,
         }
     }
 
@@ -127,6 +136,7 @@ impl Alerts {
             self.started = Some(Instant::now());
             self.held = None;
             self.worked = false;
+            self.clear_tray();
         }
         self.stopped = false;
         self.idle = None;
@@ -135,6 +145,7 @@ impl Alerts {
     /// The editor pressed Stop: this run ends silently.
     pub fn stop_pressed(&mut self) {
         self.stopped = true;
+        self.clear_tray();
     }
 
     /// The time so far, while the Agent works on what the editor sent.
@@ -181,6 +192,13 @@ impl Alerts {
             let secs = Duration::try_from_secs_f64(o["secs"].as_f64().unwrap_or(0.0));
             self.held = Some((kind, secs.unwrap_or_default()));
         }
+        if let Some(t) = self.started
+            && !self.stopped
+            && !self.tray_asked
+        {
+            self.tray_asked = true;
+            self.tray = tray(&self.dir, at.saturating_duration_since(t), now);
+        }
         if busy {
             if fresh {
                 self.stopped = false; // what was stopped has ended; the Agent goes on with the next prompt
@@ -220,6 +238,12 @@ impl Alerts {
         self.end(kind, idle.saturating_duration_since(started), now);
     }
 
+    /// Takes the icon away; a run under way that was not stopped asks for a new one.
+    fn clear_tray(&mut self) {
+        self.tray = None;
+        self.tray_asked = false;
+    }
+
     fn end(&mut self, kind: Outcome, total: Duration, now: &Now) {
         self.started = None;
         self.stopped = false;
@@ -227,6 +251,15 @@ impl Alerts {
         self.idle = None;
         self.held = None;
         self.last = Some((kind, total));
+        match (kind.word(), &self.tray) {
+            // the way stays open: the icon goes when the editor has seen it, at the next run, or with this app
+            (Some(word), Some(tray)) => {
+                let end = json!({"end": word, "text": kind.words(total)});
+                let _ = tray.send(format!("{end}\n"));
+            }
+            _ => self.tray = None,
+        }
+        self.tray_asked = false;
         let sound = self.sound_on && !now.recording;
         let (Some(word), Some(script)) = (kind.word(), now.script.as_deref()) else {
             return;
@@ -245,20 +278,56 @@ impl Alerts {
         }
         c.args(["--text", &kind.words(total)])
             .env("ADZIM_DIR", &self.dir) // where it writes what went wrong
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
+            .stdin(Stdio::null());
+        quiet(&mut c);
         // off the interface's thread, which waits for nothing: starting it, and its end (no zombie on the Mac)
         std::thread::spawn(move || {
             if let Ok(mut child) = c.spawn() {
                 let _ = child.wait();
             }
         });
+    }
+}
+
+/// Starts `agent_tray.py` for a run that has taken `secs` so far; what is sent on the way it returns are its input lines.
+/// Its input closes when that way is dropped, or when this app ends in any way: the icon then goes. Windows only.
+fn tray(dir: &Path, secs: Duration, now: &Now) -> Option<Sender<String>> {
+    let script = now.script.as_deref()?.with_file_name("agent_tray.py");
+    if !cfg!(windows) || !script.is_file() {
+        return None;
+    }
+    let mut c = (now.python)(&script);
+    c.args(["--app", now.app, "--pid"])
+        .arg(std::process::id().to_string())
+        .arg("--secs")
+        .arg(secs.as_secs_f64().to_string())
+        .env("ADZIM_DIR", dir)
+        .stdin(Stdio::piped());
+    quiet(&mut c);
+    let (way, lines) = channel::<String>();
+    std::thread::spawn(move || {
+        let Ok(mut child) = c.spawn() else { return };
+        let mut input = child.stdin.take();
+        for line in lines {
+            if let Some(i) = &mut input
+                && i.write_all(line.as_bytes()).is_err()
+            {
+                input = None; // it has gone already
+            }
+        }
+        drop(input);
+        let _ = child.wait();
+    });
+    Some(way)
+}
+
+/// No output, and no console window (Windows).
+fn quiet(c: &mut Command) {
+    c.stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
 }
 
@@ -519,6 +588,69 @@ mod tests {
         b.poll(1.0, false, Some((9, "failed")));
         b.poll(5.0, false, Some((9, "failed")));
         assert!(b.end().is_none() && b.runs(0).is_empty());
+    }
+
+    /// The icon's helper gets the run's end as a line, and its input closes at Stop and at the next run.
+    #[cfg(windows)]
+    #[test]
+    fn the_icon_is_told_the_end_and_goes_with_its_run() {
+        // the fake helper: writes a line when it starts, each line it is told, and one when its input closes
+        const HELPER: &str = "& { $f = $env:TRAY_FILE; [IO.File]::AppendAllText($f, 'start;'); while (($l = [Console]::In.ReadLine()) -ne $null) { [IO.File]::AppendAllText($f, $l + ';') }; [IO.File]::AppendAllText($f, 'closed;') }";
+        let mut b = Bench::new("tray");
+        let _ = std::fs::write(b.dir.join("agent_tray.py"), "");
+        b.alerts.set_sound(false);
+        let started = std::cell::Cell::new(0);
+        let dir = b.dir.clone();
+        let python = |_: &Path| {
+            started.set(started.get() + 1);
+            let mut c = Command::new("powershell.exe");
+            c.args(["-NoProfile", "-Command", HELPER]);
+            c.env("TRAY_FILE", dir.join(format!("tray{}", started.get())));
+            c
+        };
+        let now = Now {
+            app: "WordAI",
+            focused: true,
+            recording: false,
+            python: &python,
+            script: Some(b.dir.join("agent_alert.py")),
+        };
+        let wait = |n: usize, end: &str| {
+            let file = b.dir.join(format!("tray{n}"));
+            let until = Instant::now() + Duration::from_secs(30);
+            loop {
+                let said = std::fs::read_to_string(&file).unwrap_or_default();
+                if said.contains(end) || Instant::now() > until {
+                    return said;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let end = |id: u64, kind: &str| json!({"id": id, "kind": kind, "secs": 1});
+        b.alerts.update(true, None, &now); // a usage check: nothing was asked
+        b.alerts.update(false, None, &now);
+        assert_eq!(started.get(), 0);
+        b.alerts.sent();
+        for _ in 0..3 {
+            b.alerts.update(true, None, &now);
+        }
+        assert_eq!(started.get(), 1, "one for the run");
+        b.alerts.update(false, Some(&end(1, "question")), &now);
+        let said = wait(1, "question");
+        assert!(
+            said.contains("Asked you after 0:0") && !said.contains("closed"),
+            "{said}"
+        );
+        // the next run closes the one before, and Stop closes its own
+        b.alerts.sent();
+        b.alerts.update(true, Some(&end(1, "question")), &now);
+        assert!(wait(1, "closed").contains("closed"));
+        wait(2, "start");
+        b.alerts.stop_pressed();
+        assert_eq!(wait(2, "closed"), "start;closed;", "no end is shown");
+        b.alerts.update(true, Some(&end(1, "question")), &now);
+        b.alerts.update(false, Some(&end(2, "stopped")), &now);
+        assert_eq!(started.get(), 2);
     }
 
     #[test]

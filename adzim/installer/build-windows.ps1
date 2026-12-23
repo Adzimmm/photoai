@@ -72,7 +72,7 @@ if (-not $App) {
   # ---- the brain, before a build that takes long
   if (-not (Test-Path -LiteralPath (Join-Path $AgentRepo 'brain'))) { throw "adzim-agent is not beside this repo ($AgentRepo): clone it there" }
   $AgentRepo = (Resolve-Path -LiteralPath $AgentRepo).Path
-  $missing = @('agent_boot.py', 'brain.json', 'agent_alert.py', 'sounds', $Conf.BRAIN | Where-Object { -not (Test-Path -LiteralPath (Join-Path $AgentRepo "brain\$_")) })
+  $missing = @('agent_boot.py', 'brain.json', 'agent_alert.py', 'agent_tray.py', 'agent_image.py', 'sounds', $Conf.BRAIN | Where-Object { -not (Test-Path -LiteralPath (Join-Path $AgentRepo "brain\$_")) })
   if ($missing) { throw "adzim-agent\brain is not complete, no installer made: $($missing -join ', ') missing (update adzim-agent)" }
 
   # ---- build, with the same flags as AI Suite's own build-windows.ps1, word for word: what one compiled the other uses again.

@@ -12,7 +12,7 @@ mac_build_flags() {
 
 # Stops unless adzim-agent is beside this repo with a whole brain. $1: the app's brain file, such as kraf_otak.py
 mac_check_brain() {
-  for f in agent_boot.py brain.json agent_alert.py sounds "$1"; do
+  for f in agent_boot.py brain.json agent_alert.py agent_tray.py agent_image.py sounds "$1"; do
     [ -e "../adzim-agent/brain/$f" ] || { echo "adzim-agent/brain/$f is missing: clone or update adzim-agent beside this repo" >&2; return 1; }
   done
 }
