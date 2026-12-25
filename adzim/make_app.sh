@@ -50,6 +50,8 @@ plutil -lint $APP/Contents/Info.plist >/dev/null
 printf 'APPL????' > $APP/Contents/PkgInfo
 xattr -cr $APP
 mac_sign $APP/Contents/MacOS/photocraft-cli
+mac_build_menubar "$APP/Contents/MacOS" "$ARCH"
+mac_sign "$APP/Contents/MacOS/agent-menubar"
 mac_sign --entitlements packaging/macos/entitlements.plist $APP/Contents/MacOS/fotokraf-engine
 mac_sign --entitlements packaging/macos/entitlements.plist $APP
 codesign --verify --strict $APP

@@ -50,6 +50,21 @@ mac_build() {
   esac
 }
 
+# The Agent's timer in the menu bar (adzim-agent/menubar/AgentMenuBar.swift) into the folder $1, for $2: "" (this Mac's
+# own kind), arm64 or universal. The panel starts it beside the app's program; without it there is just no timer there.
+mac_build_menubar() {
+  _src=../adzim-agent/menubar/AgentMenuBar.swift
+  [ -f "$_src" ] || { echo "$_src is missing: update adzim-agent beside this repo" >&2; return 1; }
+  case "$2" in
+    universal)
+      swiftc -O -target arm64-apple-macos11 -o "$1/agent-menubar.arm64" "$_src" || return 1
+      swiftc -O -target x86_64-apple-macos11 -o "$1/agent-menubar.x86_64" "$_src" || return 1
+      lipo -create -output "$1/agent-menubar" "$1/agent-menubar.arm64" "$1/agent-menubar.x86_64" || return 1
+      rm -f "$1/agent-menubar.arm64" "$1/agent-menubar.x86_64" ;;
+    *) swiftc -O -target "$(uname -m)-apple-macos11" -o "$1/agent-menubar" "$_src" || return 1 ;;
+  esac
+}
+
 # codesign with the identity in MACOS_SIGN_IDENTITY, or ad hoc ("-"). A real identity also gets the hardened runtime and
 # Apple's timestamp, which notarisation asks for. The arguments: codesign's own, the path last
 mac_sign() {
