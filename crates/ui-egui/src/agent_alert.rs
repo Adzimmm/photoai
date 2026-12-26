@@ -294,11 +294,12 @@ impl Alerts {
 /// the taskbar; Mac: the timer in the menu bar (agent-menubar).
 fn tray(dir: &Path, secs: Duration, now: &Now) -> Option<Sender<String>> {
     let mut c = if cfg!(target_os = "macos") {
-        // the Mac's menu bar: agent-menubar (menubar/AgentMenuBar.swift), beside the app's own program
-        let helper = std::env::current_exe().ok()?.with_file_name("agent-menubar");
-        if !helper.is_file() {
-            return None;
-        }
+        // the Mac's menu bar: agent-menubar (menubar/AgentMenuBar.swift). The suite's shared one first (AI Suite
+        // Data/agent, put there by tools/install_shared.sh: one change for every app), else the one beside this app's program
+        let shared = std::env::var_os("HOME")
+            .map(|h| PathBuf::from(h).join("Library/Application Support/AI Suite Data/agent/agent-menubar"));
+        let own = std::env::current_exe().ok().map(|e| e.with_file_name("agent-menubar"));
+        let helper = shared.into_iter().chain(own).find(|p| p.is_file())?;
         Command::new(helper)
     } else {
         let script = now.script.as_deref()?.with_file_name("agent_tray.py");
